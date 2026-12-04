@@ -1,0 +1,75 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DeskPulse",
+  "version": "0.3.0",
+  "identifier": "local.disklens.tauri",
+  "build": {
+    "beforeDevCommand": "npm run ui:dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run ui:build",
+    "frontendDist": "../ui-dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "桌面脉搏",
+        "width": 1130,
+        "height": 740,
+        "minWidth": 760,
+        "minHeight": 520
+      },
+      {
+        "label": "status",
+        "title": "桌面脉搏 状态",
+        "url": "monitor/status.html",
+        "width": 420,
+        "height": 710,
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
+      },
+      {
+        "label": "capture",
+        "title": "桌面脉搏 截图",
+        "url": "screenshots/capture.html",
+        "width": 960,
+        "height": 710,
+        "minWidth": 660,
+        "minHeight": 460,
+        "visible": false
+      },
+      {
+        "label": "capture-overlay",
+        "title": "桌面脉搏 区域截图",
+        "url": "screenshots/overlay.html",
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "focus": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' blob: data:",
+      "devCsp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420; img-src 'self' blob: data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/icon.icns",
+      "icons/icon.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.3"
+    }
+  }
+}

@@ -1,0 +1,315 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import DashboardPage from './DashboardPage.vue';
+import { brandIcon } from '../shared/brand';
+import { size } from '../shared/format';
+import { changeTheme, readTheme, syncNativeTheme, type ThemePreference } from '../shared/theme';
+import { errorText, invoke } from '../shared/tauri';
+import { buildTreemap, totalOf, type CacheApp, type Entry, type ScanReport } from './storage';
+
+type Page = 'disk' | 'caches' | 'dashboard';
+const page = ref<Page>('disk');
+const operation = ref<'scan' | 'trash' | null>(null);
+const busy = computed(() => operation.value !== null);
+const cancelling = ref(false);
+const hasScan = ref(false);
+const location = ref<string | null>(null);
+const status = ref('可双击文件夹进入下一层');
+const error = ref('');
+const allRows = ref<Entry[]>([]);
+const apps = ref<CacheApp[]>([]);
+const filter = ref('');
+const history: string[] = [];
+const stackDepth = ref(0);
+const selected = ref(-1);
+const cached = computed(() => page.value === 'caches');
+const diskVisible = computed(() => page.value !== 'dashboard');
+const scanWasCache = ref(false);
+const rows = computed(() => scanWasCache.value && filter.value
+  ? allRows.value.filter(row => row.app === filter.value) : allRows.value);
+const filters = computed(() => [{ name: '', candidates: allRows.value.length }, ...apps.value]);
+const total = computed(() => totalOf(rows.value));
+const active = computed(() => rows.value[selected.value]);
+const cachePage = ref(0);
+const pageSize = ref(1);
+const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize.value)));
+const entries = ref<HTMLElement>();
+const map = ref<HTMLElement>();
+const confirmation = ref<HTMLDialogElement>();
+const confirmed = ref<Entry>();
+const mapWidth = ref(0);
+const mapHeight = ref(0);
+const tiles = computed(() => buildTreemap(rows.value, filter.value, mapWidth.value, mapHeight.value));
+const colors = ['#25565d', '#414c77', '#704937', '#3c5748', '#554967'];
+const displayed = computed(() => {
+  const start = cached.value ? cachePage.value * pageSize.value : 0;
+  const end = cached.value ? start + pageSize.value : rows.value.length;
+  return rows.value.slice(start, end).map((row, offset) => ({ row, index: start + offset }));
+});
+const emptyText = computed(() => error.value || (busy.value ? '正在扫描…' : cached.value
+  ? (filter.value ? filter.value + ' · ' : '') + '未发现可预览的缓存'
+  : !hasScan.value ? '选择文件夹以生成面积图' : '没有可显示的项目'));
+
+function cacheStatus(prefix = ''): void {
+  const incomplete = rows.value.filter(row => row.skipped > 0).length;
+  status.value = prefix + rows.value.length + ' 个候选缓存 · ' +
+    (filter.value || apps.value.length + ' 类应用及工具') +
+    (incomplete ? ' · ' + incomplete + ' 项扫描不完整' : '');
+}
+
+async function scan(path: string | null, caches: boolean, prefix = ''): Promise<void> {
+  if (busy.value) return;
+  operation.value = 'scan';
+  cancelling.value = false;
+  hasScan.value = true;
+  scanWasCache.value = caches;
+  location.value = path;
+  error.value = '';
+  allRows.value = [];
+  apps.value = [];
+  selected.value = -1;
+  cachePage.value = 0;
+  status.value = prefix + '正在扫描…';
+  try {
+    const report = await invoke<ScanReport>('scan_folder', { path, caches });
+    if (cancelling.value) throw new Error('扫描已取消');
+    location.value = report.path;
+    allRows.value = report.rows;
+    apps.value = report.cache_apps || [];
+    if (caches) cacheStatus(prefix);
+    else {
+      const skipped = report.skipped + report.rows.reduce((sum, row) => sum + row.skipped, 0);
+      status.value = prefix + report.rows.length + ' 项' + (skipped ? ' · 跳过 ' + skipped + ' 项' : '');
+    }
+  } catch (reason) {
+    error.value = cancelling.value ? '扫描已取消' : errorText(reason);
+    status.value = prefix + error.value;
+  } finally {
+    operation.value = null;
+    cancelling.value = false;
+  }
+}
+
+function resetDiskHistory(): void {
+  history.length = 0;
+  stackDepth.value = 0;
+  filter.value = '';
+}
+
+function switchPage(mode: Page): void {
+  if (mode === 'dashboard') { page.value = mode; return; }
+  if (busy.value) return;
+  page.value = mode;
+  resetDiskHistory();
+  void scan(null, mode === 'caches');
+}
+
+function updateFilter(name: string): void {
+  filter.value = name;
+  selected.value = -1;
+  cachePage.value = 0;
+  cacheStatus();
+}
+
+function changePage(delta: number): void {
+  cachePage.value += delta;
+  selected.value = -1;
+}
+
+async function select(index: number): Promise<void> {
+  selected.value = index;
+  if (cached.value) {
+    cachePage.value = Math.floor(index / pageSize.value);
+  } else {
+    await nextTick();
+    entries.value?.querySelector(`[data-row="${index}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+async function command(name: string, args?: Record<string, unknown>): Promise<void> {
+  try { await invoke(name, args); }
+  catch (reason) { status.value = errorText(reason); }
+}
+
+async function choose(): Promise<void> {
+  try {
+    const path = await invoke<string | null>('plugin:dialog|open', { options: { directory: true, multiple: false } });
+    if (!path) return;
+    resetDiskHistory();
+    page.value = 'disk';
+    await scan(path, false);
+  } catch (reason) { status.value = errorText(reason); }
+}
+
+function enter(index: number): void {
+  const row = rows.value[index];
+  if (!row || busy.value) return;
+  if (!cached.value && row.directory) {
+    if (location.value) history.push(location.value);
+    stackDepth.value = history.length;
+    void scan(row.path, false);
+  } else void command('reveal', { path: row.path });
+}
+
+function back(): void {
+  const path = history.pop();
+  stackDepth.value = history.length;
+  if (path) void scan(path, false);
+}
+
+function askTrash(): void {
+  if (!active.value || active.value.skipped || busy.value || !confirmation.value) return;
+  confirmed.value = active.value;
+  confirmation.value.returnValue = 'cancel';
+  confirmation.value.showModal();
+}
+
+async function finishTrash(): Promise<void> {
+  const row = confirmed.value;
+  confirmed.value = undefined;
+  if (confirmation.value?.returnValue !== 'trash' || !row || busy.value) return;
+  operation.value = 'trash';
+  status.value = '正在移到废纸篓…';
+  try {
+    await invoke('trash_cache', { path: row.path });
+    operation.value = null;
+    await scan(null, true, row.title + ' 已移到废纸篓 · ');
+  } catch (reason) {
+    operation.value = null;
+    status.value = errorText(reason);
+  }
+}
+
+const nativeTools = ref(false);
+const themeDialog = ref<HTMLDialogElement>();
+const theme = ref(readTheme());
+const themeOptions = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+] as const;
+
+function selectTheme(value: ThemePreference): void {
+  theme.value = value;
+  changeTheme(value);
+}
+
+const openDashboard = () => switchPage('dashboard');
+let observer: ResizeObserver;
+onMounted(() => {
+  syncNativeTheme(theme.value);
+  void invoke<boolean>('has_native_tools').then(value => { nativeTools.value = value; }).catch(() => {});
+  window.addEventListener('disklens-open-status', openDashboard);
+  observer = new ResizeObserver(() => {
+    mapWidth.value = map.value?.clientWidth || 0;
+    mapHeight.value = map.value?.clientHeight || 0;
+    if (!cached.value || !entries.value?.clientHeight) return;
+    const rowHeight = parseFloat(getComputedStyle(entries.value).getPropertyValue('--cache-row-height')) || 41;
+    const next = Math.max(1, Math.floor(entries.value.clientHeight / rowHeight));
+    if (next === pageSize.value) return;
+    pageSize.value = next;
+    cachePage.value = selected.value >= 0
+      ? Math.floor(selected.value / next) : Math.min(cachePage.value, pageCount.value - 1);
+  });
+  if (map.value) observer.observe(map.value);
+  if (entries.value) observer.observe(entries.value);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('disklens-open-status', openDashboard);
+  observer?.disconnect();
+  document.body.classList.remove('cache-mode');
+});
+watch(cached, value => document.body.classList.toggle('cache-mode', value), { immediate: true });
+</script>
+
+<template>
+  <header class="top">
+    <div class="brand"><img class="mark" :src="brandIcon" alt="">桌面脉搏</div>
+    <nav aria-label="工作区">
+      <button id="analyze" :aria-pressed="page === 'disk'" :disabled="busy" @click="switchPage('disk')">磁盘分析</button>
+      <button v-if="nativeTools" id="caches" :aria-pressed="cached" :disabled="busy" @click="switchPage('caches')">应用清理</button>
+      <button id="dashboard-tab" :aria-pressed="!diskVisible" @click="switchPage('dashboard')">状态</button>
+    </nav>
+    <div class="main-header-actions">
+      <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.showModal()">主题</button>
+      <button v-if="nativeTools" id="capture-open" @click="command('open_capture')">截图</button>
+      <button v-show="diskVisible" id="choose" class="primary" :disabled="busy" @click="choose">选择文件夹…</button>
+    </div>
+  </header>
+  <dialog ref="themeDialog" class="theme-dialog" aria-labelledby="theme-title">
+    <form method="dialog">
+      <h2 id="theme-title">主题</h2>
+      <div class="theme-options" role="group" aria-label="外观">
+        <button v-for="option in themeOptions" :key="option.value" type="button"
+          :aria-pressed="theme === option.value" @click="selectTheme(option.value)">{{ option.label }}</button>
+      </div>
+      <menu><button class="primary">完成</button></menu>
+    </form>
+  </dialog>
+  <div v-show="cached && apps.length" id="cache-app" class="cache-apps" role="group" aria-label="筛选应用">
+    <button v-for="app in filters" :key="app.name" type="button" :disabled="busy" :data-app="app.name"
+      :data-empty="app.candidates === 0" :aria-pressed="app.name === filter"
+      :aria-label="`${app.name || '全部应用'}，${app.candidates} 个候选缓存`"
+      :title="`${app.name || '全部应用'}，${app.candidates} 个候选缓存`" @click="updateFilter(app.name)">
+      <span>{{ app.name || '全部应用' }}</span><small>{{ app.candidates }}</small>
+    </button>
+  </div>
+  <main v-show="diskVisible" id="disk-main">
+    <aside aria-label="目录列表">
+      <div class="summary">
+        <span>{{ cached ? '应用缓存' : '当前目录' }}</span>
+        <strong id="total">{{ rows.length ? size(total, 2) : '—' }}</strong>
+        <span id="count">{{ rows.length ? rows.length + ' 项 · 逻辑大小' : '逻辑大小' }}</span>
+      </div>
+      <div id="entries" ref="entries" class="entries">
+        <button v-for="{ row, index } in displayed" :key="row.path" class="entry" :data-row="index"
+          :aria-pressed="selected === index" :title="row.path" @click="select(index)"
+          @dblclick="enter(index)" @keydown.enter.prevent="enter(index)">
+          <span>{{ row.title }}</span>
+          <small>{{ (row.app && !filter ? row.app + ' · ' : '') + size(row.bytes, 2) +
+            (row.skipped ? ' · 跳过 ' + row.skipped + ' 项' : '') }}</small>
+        </button>
+      </div>
+      <div v-show="cached" id="entry-pages" class="entry-pages" aria-label="缓存列表分页">
+        <button id="previous-page" :disabled="busy || cachePage === 0" aria-label="上一页" @click="changePage(-1)">‹</button>
+        <span id="entry-page" aria-live="polite">{{ rows.length ? (cachePage + 1) + ' / ' + pageCount : '—' }}</span>
+        <button id="next-page" :disabled="busy || cachePage + 1 >= pageCount" aria-label="下一页" @click="changePage(1)">›</button>
+      </div>
+    </aside>
+    <section class="main-panel" aria-label="磁盘面积图">
+      <div class="toolbar">
+        <button v-show="!cached" id="back" :disabled="busy || !stackDepth" aria-label="返回上一级" @click="back">‹ 返回</button>
+        <div id="location" class="path" :title="location || undefined">{{ cached ? '应用缓存预览' : location || (hasScan ? '个人目录' : '选择一个文件夹') }}</div>
+        <button id="refresh" :disabled="busy || !hasScan" @click="scan(location, cached)">重新扫描</button>
+        <button v-show="operation === 'scan'" id="cancel" :disabled="cancelling"
+          @click="cancelling = true; status = '正在取消扫描…'; command('cancel_scan')">取消扫描</button>
+      </div>
+      <div id="map" ref="map" class="map">
+        <p v-if="!rows.length" class="empty">{{ emptyText }}</p>
+        <button v-for="({ item, x, y, width, height }, index) in tiles" :key="item.title + item.index"
+          class="tile" :data-row="item.index" :aria-pressed="selected === item.index"
+          :title="item.aggregate ? item.title + ' · ' + size(item.bytes, 2) : rows[item.index].path"
+          :style="{ left: x + 3 + 'px', top: y + 3 + 'px', width: Math.max(0, width - 6) + 'px',
+            height: Math.max(0, height - 6) + 'px', background: colors[index % colors.length] }"
+          @click="select(item.index)" @dblclick="!item.aggregate && enter(item.index)"
+          @keydown.enter.prevent="item.aggregate ? select(item.index) : enter(item.index)">
+          <span v-show="height >= 35 && width >= 40">{{ item.title }}</span>
+          <small v-show="height >= 55 && width >= 52">{{ size(item.bytes, 2) }}</small>
+        </button>
+      </div>
+      <footer>
+        <div id="status" role="status">{{ status }}</div>
+        <button id="reveal" :disabled="busy || !active" @click="command('reveal', { path: active.path })">在{{ nativeTools ? ' Finder ' : '文件资源管理器' }}中显示</button>
+        <button v-show="cached" id="trash" class="danger" :disabled="busy || !active || !!active.skipped" @click="askTrash">移到废纸篓…</button>
+      </footer>
+    </section>
+  </main>
+  <DashboardPage :active="!diskVisible" />
+  <dialog id="confirmation" ref="confirmation" @close="finishTrash">
+    <form method="dialog">
+      <h2>移到废纸篓？</h2>
+      <p v-if="confirmed" id="candidate">{{ confirmed.path }} · {{ size(confirmed.bytes, 2) }}。建议先退出 {{ confirmed.app || '相关应用' }}。</p>
+      <menu><button value="cancel" autofocus>取消</button><button value="trash" class="danger">移到废纸篓</button></menu>
+    </form>
+  </dialog>
+</template>

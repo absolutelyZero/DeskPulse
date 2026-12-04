@@ -1,0 +1,22 @@
+{
+  "name": "DeskPulse",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/tauri-local.mjs dev",
+    "build": "node scripts/tauri-local.mjs build",
+    "ui:dev": "vite",
+    "ui:build": "vite build",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vue-tsc": "^3.3.14"
+  },
+  "dependencies": {
+    "vue": "^3.5.47"
+  }
+}

@@ -1,0 +1,65 @@
+body.monitor {
+  height: auto; min-height: 100vh; display: block; margin: 0; padding: 15px 13px 10px;
+  background: linear-gradient(150deg, var(--monitor-start), var(--monitor-end) 70%);
+}
+.monitor-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 3px 12px; }
+.monitor-header button { font-size: 11px; padding: 6px 8px; }
+.eyebrow { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 11px; font-weight: 650; }
+.eyebrow img { width: 18px; height: 18px; flex: none; }
+.monitor h1 { margin: 4px 0; font-size: 25px; line-height: 1.1; }
+.monitor-header p { margin: 0; color: var(--muted); font-size: 11px; }
+.metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.monitor article, .monitor .panel { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 10px; min-width: 0; }
+.monitor h2 { font-size: 12px; font-weight: 650; color: var(--heading); margin: 0 0 5px; }
+.monitor strong { display: block; font-size: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.monitor small { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.monitor progress { width: 100%; height: 7px; margin: 8px 0 7px; appearance: none; }
+.monitor progress::-webkit-progress-bar { background: var(--track); border-radius: 8px; }
+.monitor progress::-webkit-progress-value { background: var(--blue); border-radius: 8px; }
+.history { height: 15px; margin: 4px 0 3px; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--strong-line); }
+.history i { background: var(--mint); border-radius: 2px 2px 0 0; flex: 1; }
+.monitor .panel { margin-top: 8px; }
+.battery { display: flex; align-items: center; justify-content: space-between; }
+.battery h2 { margin-bottom: 2px; }
+.processes table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.processes th, .processes td { padding: 4px 0; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; }
+.processes th { color: var(--muted); font-weight: 650; }
+.processes th:first-child, .processes td:first-child { width: 54%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-footer { display: block; margin-top: 7px; padding: 0 3px; color: var(--muted); font-size: 10px; }
+.monitor-tabs { margin-bottom: 9px; }
+.monitor-tabs button { flex: 1; padding: 5px 10px; }
+.city-form { display: flex; gap: 6px; }
+.city-form input {
+  min-width: 0; flex: 1; padding: 7px 9px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--input); color: inherit; font: inherit;
+}
+#cities { display: grid; gap: 4px; margin-top: 4px; }
+#cities p { margin: 5px 0; color: var(--muted); font-size: 12px; }
+#cities button { text-align: left; white-space: normal; }
+#weather-message { margin: 5px 0 7px; }
+.monitor .weather-hero {
+  background: linear-gradient(135deg, var(--weather-start), var(--weather-middle) 65%, var(--weather-end));
+  padding: 10px 12px;
+}
+.weather-heading { display: flex; align-items: center; justify-content: space-between; }
+.weather-heading h2 { font-size: 17px; margin: 0; }
+.weather-heading p { font-size: 11px; color: var(--heading); margin: 4px 0 0; }
+.weather-symbol { color: var(--blue); line-height: 1; font-size: 16px; }
+.weather-heading .weather-symbol { font-size: 40px; }
+.monitor .weather-temperature { font-size: 47px; line-height: 1.08; font-weight: 600; }
+.weather-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px 7px; margin: 8px 0 0; }
+.weather-facts div { display: grid; gap: 1px; }
+.weather-facts dt { color: var(--heading); font-size: 10px; }
+.weather-facts dd { margin: 0; font-size: 11px; font-variant-numeric: tabular-nums; }
+.weather-card { margin-top: 7px; }
+.weather-hours { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
+.weather-hours > div { display: grid; gap: 5px; justify-items: center; }
+.weather-hours time { font-size: 10px; color: var(--muted); }
+.monitor .weather-hours strong, .monitor .weather-days strong { font-size: 13px; }
+.weather-day { display: grid; grid-template-columns: 1fr 25px 48px 36px 36px; align-items: center; gap: 4px; padding-top: 4px; font-size: 12px; }
+.weather-day small, .weather-day strong, .weather-low { text-align: right; }
+.weather-low { color: var(--muted); }
+.weather-sun { display: flex; justify-content: space-between; margin: 6px 3px 0; font-size: 11px; color: var(--heading); }
+.weather-credit { text-align: right; font-size: 10px; color: var(--muted); margin-top: 5px; }
+
+.monitor-actions { display: flex; gap: 5px; }

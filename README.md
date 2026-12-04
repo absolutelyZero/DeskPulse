@@ -1,1 +1,76 @@
-# DeskPulse
+# 桌面脉搏 · DeskPulse
+
+DeskPulse 0.3 使用 Rust + Tauri 2。前端使用 Vue 3、TypeScript 和 Vite 多页面构建。Rust 后端负责文件扫描、取消、缓存规则及清理校验。
+
+## 运行和构建
+
+安装 Node.js、rustup 和 带 macOS 11 或更新 SDK 的 Apple Command Line Tools 或 Xcode，然后在项目根目录运行：
+
+```sh
+npm ci
+npm run typecheck
+npm run dev
+npm run build
+```
+
+开发时由 Tauri 启动 Vite，发布构建将页面生成到 `ui-dist/`。项目通过 `rust-toolchain.toml` 固定 Rust 版本。构建后的应用在 `src-tauri/target/release/bundle/macos/DeskPulse.app`。在对应架构的 Mac 上执行构建即可生成本机版本。项目未配置 Developer ID 和 Apple 公证。
+
+
+## 目录结构
+
+维护入口和验证流程见 [AGENT.md](AGENT.md)。系统设计、数据流与迁移步骤见 [架构设计](docs/ARCHITECTURE.md)。新增设备互传的方案见 [互传架构](docs/DEVICE-HUB-ARCHITECTURE.md)。
+
+| 目录 | 内容 |
+| --- | --- |
+| `ui/index.html`、`ui/workspace/` | 主窗口入口、磁盘分析、应用清理、系统状态页 |
+| `ui/monitor/` | 菜单栏弹窗和天气 |
+| `ui/screenshots/` | 截图工作台、屏幕选区、标注、拼接和贴图窗口 |
+| `ui/shared/` | 公共样式和两处共用的状态卡片 |
+| `src-tauri/src/` | Rust 应用入口，以及 `scan`、`status`、`capture` 功能模块 |
+| `src-tauri/native/` | 截图、OCR、快捷键和硬件传感器的 macOS 原生桥接 |
+| `src-tauri/icons/`、`src-tauri/capabilities/` | 应用资源与 Tauri 窗口权限 |
+| `scripts/` | 本地开发命令与旧版 SDK 兼容脚本 |
+| `ui-dist/`、`dist/`、`src-tauri/target/` | 本机打包产物与编译缓存 |
+
+## 使用
+
+- 点主窗口右上角的「主题」，可切换跟随系统、浅色或深色。应用会记住选择，并同步到状态面板和截图工具。应用内标识和运行中的系统图标会随主题切换。
+- 点击「磁盘分析」扫描个人目录，或点「选择文件夹…」分析其他目录。
+- 左侧列表与右侧面积图联动。双击文件夹进入下一层，也可以返回、重新扫描或取消。
+- 左键点击 macOS 菜单栏的 DeskPulse 图标打开实时状态面板，再点击一次或点击面板外即可收起。右键菜单可打开主窗口或退出。面板显示 CPU、内存、启动卷、物理网络接口、电池和五个高内存进程。
+- 菜单栏面板的「天气」支持搜索城市，查看实时温度、风和湿度、逐小时天气、五日预报以及日出日落。所选城市和最近一次预报保存在本机。联网请求访问 Open-Meteo；预报不可用时尝试 MET Norway。请求只发送搜索词或选定城市的坐标。备用预报的字段取决于服务数据。
+- 「应用清理」检查 32 个桌面应用及 Xcode DerivedData、npm 下载缓存。可按应用筛选并预览缓存路径及大小。仅完整扫描的允许目录可以移到废纸篓，执行前会重新检查目录身份。Gemini 的原生应用有独立规则，浏览器版使用所处浏览器的缓存。
+- 面积图按文件逻辑大小计算，对很小的项设最小权重，长列表会归并末尾项目。符号链接、其他卷及不可访问项会跳过。
+
+执行 `cargo test --manifest-path src-tauri/Cargo.toml` 可检查临时目录下的扫描与缓存身份校验。
+
+天气数据来自 [Open-Meteo](https://open-meteo.com/) 和 [MET Norway](https://api.met.no/)，使用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。界面会换算城市时区和单位，并按日汇总备用预报。
+
+## 旧版 Intel 开发环境
+
+当前开发机仍使用 macOS 10.15 SDK。运行 `npm run dev` 或 `npm run build` 时，项目脚本会为 C／Objective-C 编译和 Rust 链接选用本地兼容层。应用包的最低运行版本仍为 macOS 12.3。新版 SDK 会直接运行 Tauri。
+
+如需在另一台旧版 Intel 开发机重建同一兼容环境，将 macOS 11.3 SDK 内 `System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers.tbd` 放到项目的 `.local-sdk/frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers.tbd`。此文件只用于本机链接，不会打包到应用内。常规开发直接安装较新的 Apple Command Line Tools 或 Xcode 即可。
+
+## 截图工作台
+
+- 主窗口和菜单栏均可进入「截图」。`⌘⇧X` 可直接在主屏幕框选并标注，八个控制点可重设选区，方向键可微调位置，回车或双击可复制。在其他屏幕框选可使用工作台的「系统框选」。截图支持三秒延时。要截取系统下拉菜单，可从菜单栏右键选择「延时截图 · 3 秒」，再展开目标菜单。快捷截图和延时区域截图会先保存画面，再打开标注浮层。
+- 选择「追加窗口」，依次截取窗口，纵向合成一张图。在浮动工具栏点「长图」，或在工作台选择「拼接滚动片段」，可固定主屏范围，再手动滚动和抓取下一段。自动匹配不确定时可输入重叠像素。
+- 方框、椭圆、箭头、画笔、文字、像素化、步骤编号、高亮和裁剪支持撤销、重做。可复制、保存 PNG、置顶贴图或通过 macOS Vision 本机识别文字。
+- 首次抓屏需要 macOS 屏幕录制权限。可在授权前先导入图片体验编辑功能。
+
+## 系统状态
+
+从主窗口的「状态」或菜单栏的「详细状态」打开。两处共用实时采样。卡片显示系统热状态、CPU、GPU、内存和交换空间、启动卷、网络、电池以及各风扇转速。进程表支持按内存或 CPU 排序、按名称或 PID 搜索及翻页。传感器字段取决于机型和系统提供的数据。
+
+
+## 跨平台打包
+
+构建入口是 `npm run build -- --target <目标>`。macOS 支持 Intel、Apple Silicon 和通用包，Windows 支持 x64 和 ARM64 的 NSIS 安装程序。
+
+| 系统 | 目标 |
+| --- | --- |
+| macOS | `x86_64-apple-darwin`、`aarch64-apple-darwin`、`universal-apple-darwin` |
+| Windows | `x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc` |
+
+Windows 版提供磁盘分析、系统状态和天气。原生截图、OCR、截图快捷键和应用缓存清理目前由 macOS 版提供。构建依赖、产物目录与 CI 矩阵见 [AGENT.md](AGENT.md#跨平台打包)。

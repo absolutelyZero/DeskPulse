@@ -1,0 +1,392 @@
+use std::collections::HashSet;
+use std::fs;
+
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Serialize;
+
+mod cache_rules;
+
+use cache_rules::{candidates, APPS};
+
+#[derive(Default)]
+struct Usage {
+    bytes: u64,
+    skipped: u64,
+}
+
+#[cfg(unix)]
+fn device(meta: &fs::Metadata) -> u64 {
+    meta.dev()
+}
+
+#[cfg(windows)]
+fn device(_meta: &fs::Metadata) -> u64 {
+    0
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    // Junctions and mount points are reparse points even if reported as directories.
+    meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(unix)]
+fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+fn walk(
+    path: &Path,
+    root_device: u64,
+    seen: &mut HashSet<(u64, u64)>,
+    cancelled: &AtomicBool,
+) -> Usage {
+    let mut usage = Usage::default();
+    let mut directories = Vec::new();
+    count_entry(
+        path.to_path_buf(),
+        root_device,
+        seen,
+        &mut directories,
+        &mut usage,
+    );
+    while let Some(directory) = directories.pop() {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        match fs::read_dir(directory) {
+            Ok(entries) => {
+                for entry in entries {
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    match entry {
+                        Ok(entry) => count_entry(
+                            entry.path(),
+                            root_device,
+                            seen,
+                            &mut directories,
+                            &mut usage,
+                        ),
+                        Err(_) => usage.skipped += 1,
+                    }
+                }
+            }
+            Err(_) => usage.skipped += 1,
+        }
+    }
+    usage
+}
+
+fn count_entry(
+    path: PathBuf,
+    root_device: u64,
+    seen: &mut HashSet<(u64, u64)>,
+    directories: &mut Vec<PathBuf>,
+    usage: &mut Usage,
+) {
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if device(&meta) == root_device && meta.is_dir() && !is_reparse_point(&meta) => {
+            directories.push(path)
+        }
+        Ok(meta) if device(&meta) == root_device && meta.is_file() && !is_reparse_point(&meta) => {
+            #[cfg(windows)]
+            let _ = seen;
+            #[cfg(unix)]
+            if meta.nlink() <= 1 || seen.insert((meta.dev(), meta.ino())) {
+                usage.bytes = usage.bytes.saturating_add(meta.len());
+            }
+            #[cfg(windows)]
+            {
+                usage.bytes = usage.bytes.saturating_add(meta.len());
+            }
+        }
+        _ => usage.skipped += 1,
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct Entry {
+    pub path: String,
+    pub title: String,
+    pub bytes: String,
+    pub skipped: u64,
+    pub directory: bool,
+    #[serde(skip)]
+    pub identity: String,
+    #[serde(skip)]
+    cache_relative: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<&'static str>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Scan {
+    pub path: String,
+    pub rows: Vec<Entry>,
+    pub skipped: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cache_apps: Vec<CacheApp>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct CacheApp {
+    name: &'static str,
+    candidates: usize,
+}
+
+fn row(path: &Path, title: &str, usage: Usage, identity: String, directory: bool) -> Entry {
+    Entry {
+        path: path.to_string_lossy().into_owned(),
+        title: title.to_owned(),
+        bytes: usage.bytes.to_string(),
+        skipped: usage.skipped,
+        directory,
+        identity,
+        cache_relative: None,
+        app: None,
+    }
+}
+
+pub fn disk(root: &Path, cancelled: &AtomicBool) -> std::io::Result<Scan> {
+    let meta = fs::symlink_metadata(root)?;
+    if !meta.is_dir() || is_reparse_point(&meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "请选择实际目录",
+        ));
+    }
+    let mut rows = Vec::new();
+    let mut seen = HashSet::new();
+    let mut skipped = 0;
+    for entry in fs::read_dir(root)? {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(entry) = entry else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(title) = entry.file_name().into_string() else {
+            skipped += 1;
+            continue;
+        };
+        let path = entry.path();
+        let directory = fs::symlink_metadata(&path)
+            .map(|child| {
+                child.is_dir() && !is_reparse_point(&child) && device(&child) == device(&meta)
+            })
+            .unwrap_or(false);
+        let usage = walk(&path, device(&meta), &mut seen, cancelled);
+        rows.push((
+            usage.bytes,
+            row(&path, &title, usage, String::new(), directory),
+        ));
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    Ok(Scan {
+        path: root.to_string_lossy().into_owned(),
+        rows: rows.into_iter().map(|item| item.1).collect(),
+        skipped,
+        cache_apps: Vec::new(),
+    })
+}
+
+fn cache_path(home: &Path, relative: &Path) -> Option<(PathBuf, fs::Metadata)> {
+    let mut path = fs::canonicalize(home).ok()?;
+    if path.parent().is_none() {
+        return None;
+    }
+    let mut meta = fs::symlink_metadata(&path).ok()?;
+    let root_device = device(&meta);
+    for part in relative.components() {
+        let std::path::Component::Normal(part) = part else {
+            return None;
+        };
+        path.push(part);
+        meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_dir() || is_reparse_point(&meta) || device(&meta) != root_device {
+            return None;
+        }
+    }
+    Some((path, meta))
+}
+
+#[cfg(unix)]
+fn identity(meta: &fs::Metadata) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        meta.dev(),
+        meta.ino(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    )
+}
+
+#[cfg(windows)]
+fn identity(_meta: &fs::Metadata) -> String {
+    // The Windows build rejects cleanup commands before any cache validation.
+    String::new()
+}
+
+fn profiles(home: &Path, relative: &Path) -> Vec<String> {
+    cache_path(home, relative)
+        .and_then(|(root, _)| fs::read_dir(root).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
+}
+
+pub fn caches(home: &Path, cancelled: &AtomicBool) -> Scan {
+    let mut rows = Vec::new();
+    let mut cache_apps = Vec::new();
+    let mut seen = HashSet::new();
+    let mut skipped = 0;
+    for rule in APPS {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut count = 0;
+        for candidate in candidates(rule, |root| profiles(home, root)) {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            let Some((path, meta)) = cache_path(home, &candidate.relative) else {
+                continue;
+            };
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let usage = walk(&path, device(&meta), &mut HashSet::new(), cancelled);
+            skipped += usage.skipped;
+            let mut entry = row(&path, candidate.kind, usage, identity(&meta), true);
+            entry.app = Some(rule.name);
+            entry.cache_relative = Some(candidate.relative);
+            rows.push(entry);
+            count += 1;
+        }
+        cache_apps.push(CacheApp {
+            name: rule.name,
+            candidates: count,
+        });
+    }
+    rows.sort_by(|a, b| a.app.cmp(&b.app).then_with(|| a.path.cmp(&b.path)));
+    Scan {
+        path: home.to_string_lossy().into_owned(),
+        rows,
+        skipped,
+        cache_apps,
+    }
+}
+
+pub fn validates(home: &Path, entry: &Entry) -> bool {
+    entry
+        .cache_relative
+        .as_deref()
+        .and_then(|relative| cache_path(home, relative))
+        .is_some_and(|(expected, meta)| {
+            expected == Path::new(&entry.path) && identity(&meta) == entry.identity
+        })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn scans_all_app_rules_without_including_local_user_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for app in APPS {
+            let candidate = candidates(app, |_| Vec::new()).remove(0);
+            let path = root.join(candidate.relative);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("cache"), b"fixture").unwrap();
+        }
+        let chrome = root.join("Library/Caches/Google/Chrome/Profile 12");
+        let firefox = root.join("Library/Caches/Firefox/Profiles/unusual.default-release");
+        let denied_profile = root.join("Library/Caches/Google/Chrome/Unknown");
+        let stateful = [
+            chrome.join("IndexedDB"),
+            firefox.join("storage"),
+            denied_profile.join("Cache"),
+            root.join("Library/Application Support/Slack/Session Storage"),
+            root.join("Library/Containers/com.docker.docker/Data/vms/0/data"),
+            root.join("Library/Containers/com.tencent.xinWeChat/Data/Documents"),
+            root.join(".ollama/models"),
+            root.join(".cache/lm-studio/models"),
+            root.join(".grokbot"),
+        ];
+        for path in &stateful {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("keep"), b"personal data").unwrap();
+        }
+        for path in [chrome.join("Cache"), firefox.join("cache2")] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let linked_profile = root.join("Library/Caches/Google/Chrome/Profile 9");
+        symlink(&denied_profile, &linked_profile).unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let report = caches(root, &cancelled);
+        assert_eq!(report.cache_apps.len(), 34);
+        assert!(report.cache_apps.iter().all(|app| app.candidates > 0));
+        assert_eq!(report.rows.len(), 36);
+        assert!(report.rows.iter().all(|entry| validates(root, entry)));
+        assert!(report.rows.iter().all(|entry| {
+            let path = Path::new(&entry.path);
+            !stateful
+                .iter()
+                .any(|protected| path.starts_with(protected) || protected.starts_with(path))
+                && !path.starts_with(&linked_profile)
+        }));
+    }
+
+    #[test]
+    fn scans_fixture_and_rejects_stale_cache_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let sample = root.join("sample");
+        let cache = root.join("Library/Developer/Xcode/DerivedData");
+        fs::create_dir_all(&sample).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(sample.join("payload"), b"12345").unwrap();
+        fs::write(cache.join("payload"), b"abc").unwrap();
+        fs::create_dir(root.join(".npm")).unwrap();
+        symlink(&sample, root.join(".npm/_cacache")).unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let report = disk(root, &cancelled).unwrap();
+        let row = report
+            .rows
+            .iter()
+            .find(|row| row.title == "sample")
+            .unwrap();
+        assert_eq!(row.bytes, "5");
+        assert!(row.directory);
+
+        let report = caches(root, &cancelled);
+        assert_eq!(report.cache_apps.len(), 34);
+        assert_eq!(report.rows.len(), 1);
+        let entry = &report.rows[0];
+        assert_eq!(entry.bytes, "3");
+        assert!(validates(root, entry));
+        fs::rename(&cache, cache.with_extension("old")).unwrap();
+        fs::create_dir(&cache).unwrap();
+        assert!(!validates(root, entry));
+
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(disk(root, &cancelled).unwrap().rows.is_empty());
+    }
+}

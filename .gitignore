@@ -1,0 +1,13 @@
+/.cargo-local/
+/src-tauri/target/
+/node_modules/
+.DS_Store
+/dist/
+/.local-sdk/
+/ui-dist/
+/src-tauri/gen/schemas/
+.env
+.env.*
+!.env.example
+/.openidea/
+/docs/

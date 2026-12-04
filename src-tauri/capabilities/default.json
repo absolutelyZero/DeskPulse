@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Native directory picker",
+  "windows": ["main"],
+  "permissions": ["dialog:allow-open"]
+}

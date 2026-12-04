@@ -1,0 +1,28 @@
+body.capture-workbench { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+.capture-header, .capture-toolbar, .assembly, .capture-footer {
+  display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line);
+}
+.capture-header { justify-content: space-between; }
+.capture-header h1 { margin: 0; font-size: 21px; }
+.capture-header p, .assembly p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+.capture-actions, .tools { display: flex; gap: 4px; flex-wrap: wrap; }
+.capture-toolbar, .assembly, .capture-footer { flex-wrap: wrap; }
+.capture-toolbar button, .assembly button, .capture-footer button { padding: 5px 8px; font-size: 12px; }
+.tools button[aria-pressed="true"] { border-color: var(--accent-line); background: var(--selected); color: var(--accent); }
+.capture-toolbar label, .assembly label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+.capture-toolbar input[type="range"] { width: 66px; }
+.capture-toolbar input[type="color"] { width: 27px; padding: 0; }
+.assembly select, .assembly input[type="number"], .capture-workbench textarea {
+  background: var(--input); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 5px;
+}
+.assembly input[type="number"] { width: 74px; }
+.assembly p { flex-basis: 100%; margin: 0; }
+.capture-view { overflow: auto; padding: 20px; background: var(--canvas); text-align: center; }
+.capture-view p { margin: 12vh 0 0; color: var(--muted); }
+#canvas { display: block; max-width: 100%; height: auto; margin: auto; cursor: crosshair; touch-action: none; box-shadow: 0 12px 28px #05090d88; }
+.capture-footer { border-bottom: 0; border-top: 1px solid var(--line); }
+#capture-status { flex: 1; min-width: 150px; margin: 0; text-align: left; color: var(--muted); font-size: 12px; }
+.capture-workbench textarea { width: 100%; resize: vertical; }
+body.pin-view { display: grid; grid-template: 1fr / 1fr; height: 100vh; background: var(--sidebar); }
+.pin-view img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.pin-view p { place-self: center; color: var(--muted); }
