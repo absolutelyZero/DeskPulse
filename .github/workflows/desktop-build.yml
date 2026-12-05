@@ -1,0 +1,131 @@
+name: Desktop Packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS Universal
+            runner: macos-15
+            target: universal-apple-darwin
+            artifact: DeskPulse-macOS-Universal
+          - platform: Windows x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            artifact: DeskPulse-Windows-x64
+          - platform: Windows ARM64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            artifact: DeskPulse-Windows-ARM64
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Check frontend types
+        run: npm run typecheck
+
+      - name: Build macOS app and disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          rustc --version
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm run build -- --target "$RUST_TARGET" --bundles app,dmg -- --locked
+
+      - name: Verify macOS bundle and Device Hub
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bundle_dir="src-tauri/target/$RUST_TARGET/release/bundle"
+          app="$bundle_dir/macos/DeskPulse.app"
+          daemon="$app/Contents/MacOS/device-hub-daemon"
+          lipo "$app/Contents/MacOS/disklens" -verify_arch arm64 x86_64
+          lipo "$daemon" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$app"
+          "$daemon" --check
+          for image in "$bundle_dir"/dmg/*.dmg; do
+            hdiutil verify "$image"
+          done
+
+      - name: Upload macOS disk image
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add $env:RUST_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build -- --target $env:RUST_TARGET --bundles nsis -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows binaries and Device Hub
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = "src-tauri/target/$env:RUST_TARGET/release"
+          $machine = if ($env:RUST_TARGET -like 'aarch64-*') { 0xAA64 } else { 0x8664 }
+
+          foreach ($binary in 'disklens.exe', 'device-hub-daemon.exe') {
+            $path = (Resolve-Path (Join-Path $output $binary)).Path
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+            try {
+              # The DOS header stores the offset of the PE header at 0x3C.
+              $reader.BaseStream.Position = 0x3C
+              $reader.BaseStream.Position = $reader.ReadInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $machine) {
+                throw "Unexpected executable architecture: $path"
+              }
+            } finally {
+              $reader.Dispose()
+            }
+          }
+
+          & (Join-Path $output 'device-hub-daemon.exe') --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          compression-level: 0

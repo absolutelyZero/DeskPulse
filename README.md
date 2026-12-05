@@ -84,4 +84,16 @@ npm run build
 | macOS | `x86_64-apple-darwin`、`aarch64-apple-darwin`、`universal-apple-darwin` |
 | Windows | `x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc` |
 
+### GitHub Actions 安装包
+
+工作流进入默认分支后，在 GitHub 仓库的 **Actions → Desktop Packages → Run workflow** 选择要打包的分支。推送 `v*` 版本标签也会启动打包。运行完成后，从该次运行的 **Artifacts** 下载对应 ZIP 并解压。
+
+| Actions 产物 | 安装文件 |
+| --- | --- |
+| `DeskPulse-macOS-Universal` | Intel 和 Apple Silicon 共用的 `.dmg` |
+| `DeskPulse-Windows-x64` | x64 NSIS 安装程序 `-setup.exe` |
+| `DeskPulse-Windows-ARM64` | ARM64 NSIS 安装程序 `-setup.exe` |
+
+GitHub Actions 产物使用 Tauri 配置中的版本号。macOS 应用使用 ad hoc 签名。Apple 公证和 Windows 发布者签名需另行配置。
+
 Windows 版提供磁盘分析、系统状态和天气。原生截图、OCR、截图快捷键和应用缓存清理目前由 macOS 版提供。构建依赖、产物目录与 CI 矩阵见 [AGENT.md](AGENT.md#跨平台打包)。
