@@ -31,7 +31,7 @@ async fn snapshot(runtime: &Path) -> Result<HubSnapshot, String> {
         Some(Reply::Snapshot { snapshot }) if snapshot.protocol_version == PROTOCOL_VERSION => {
             Ok(snapshot)
         }
-        Some(Reply::Incompatible { supported: 1..=3 }) => {
+        Some(Reply::Incompatible { supported: 1..=4 }) => {
             Ok(HubSnapshot::new(ServiceState::UpgradeRequired))
         }
         Some(Reply::Rejected { message }) => Err(message),
@@ -98,7 +98,7 @@ pub async fn hub_start_service(
     }
     if current.service == ServiceState::UpgradeRequired {
         if let Some(Reply::Incompatible {
-            supported: supported @ 1..=3,
+            supported: supported @ 1..=4,
         }) = device_hub_api::request(&runtime, Action::Snapshot)
             .await
             .map_err(|error| error.to_string())?

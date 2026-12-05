@@ -36,7 +36,7 @@ export type ShareControl =
   | { action: 'cancel_transfer'; transferId: string };
 
 function verify(snapshot: HubSnapshot): HubSnapshot {
-  if (snapshot.protocolVersion !== 4) throw new Error('互传服务版本不兼容');
+  if (snapshot.protocolVersion !== 5) throw new Error('互传服务版本不兼容');
   return snapshot;
 }
 

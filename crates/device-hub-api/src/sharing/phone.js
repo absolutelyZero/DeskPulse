@@ -8,7 +8,8 @@ let queue = [];
 let offset = 0;
 let uploadId;
 let resumeCode;
-let previousOffers = '';
+const offerRows = new Map();
+const sizeFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 
 async function api(path, options = {}) {
   const { headers, ...request } = options;
@@ -24,23 +25,50 @@ async function api(path, options = {}) {
   return response;
 }
 
+function fileSize(bytes) {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return sizeFormatter.format(bytes) + ' ' + units[unit];
+}
+
 function showOffers(offers) {
-  const key = JSON.stringify(offers.map(offer => [offer.id, offer.name]));
-  if (key === previousOffers) return;
-  previousOffers = key;
+  const ids = new Set(offers.map(offer => offer.id));
+  for (const [id, { row }] of offerRows) {
+    if (ids.has(id)) continue;
+    row.remove();
+    offerRows.delete(id);
+  }
+  const list = element('offers');
   element('empty').hidden = offers.length !== 0;
-  const items = offers.map(offer => {
-    const row = document.createElement('li');
-    const filename = document.createElement('span');
-    filename.textContent = offer.name;
-    const link = document.createElement('a');
-    link.href = '/api/downloads/' + encodeURIComponent(offer.id);
-    link.download = offer.name;
-    link.textContent = '下载';
-    row.append(filename, link);
-    return row;
-  });
-  element('offers').replaceChildren(...items);
+  for (const offer of offers) {
+    if (!offerRows.has(offer.id)) {
+      const row = document.createElement('li');
+      const details = document.createElement('div');
+      const filename = document.createElement('span');
+      const status = document.createElement('small');
+      filename.textContent = offer.name;
+      const link = document.createElement('a');
+      link.href = '/api/downloads/' + encodeURIComponent(offer.id);
+      link.download = offer.name;
+      link.textContent = '下载';
+      details.append(filename, status);
+      row.append(details, link);
+      list.append(row);
+      offerRows.set(offer.id, { row, status });
+    }
+    const { status } = offerRows.get(offer.id);
+    const size = fileSize(offer.totalBytes);
+    const progress = offer.status === 'complete'
+      ? size + ' · 电脑已发送'
+      : offer.status === 'running'
+        ? '电脑已发送 ' + fileSize(offer.transferredBytes) + ' / ' + size
+        : size;
+    if (status.textContent !== progress) status.textContent = progress;
+  }
 }
 
 async function refresh() {

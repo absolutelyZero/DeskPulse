@@ -91,7 +91,7 @@ function enable(): void {
 }
 
 function transferStatus(transfer: Transfer): string {
-  if (transfer.status === 'complete') return transfer.direction === 'upload' ? '已保存' : '已提供下载';
+  if (transfer.status === 'complete') return transfer.direction === 'upload' ? '已保存' : '已发送到浏览器';
   if (transfer.status === 'cancelled') return '已取消';
   if (transfer.status === 'running') return '传输中';
   return transfer.direction === 'upload' ? '等待上传' : '等待下载';

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{net::Ipv4Addr, path::PathBuf};
 
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,7 +138,7 @@ mod tests {
         let json = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"protocolVersion": 4, "service": "not_connected"})
+            serde_json::json!({"protocolVersion": 5, "service": "not_connected"})
         );
         assert_eq!(
             serde_json::from_value::<HubSnapshot>(json).unwrap(),

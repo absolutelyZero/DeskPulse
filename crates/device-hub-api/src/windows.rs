@@ -22,6 +22,10 @@ use windows_sys::Win32::{
         GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
         TOKEN_USER,
     },
+    Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
+    },
     System::{
         Pipes::GetNamedPipeServerProcessId,
         Threading::{
@@ -32,6 +36,33 @@ use windows_sys::Win32::{
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+pub fn file_identity(file: &File) -> io::Result<(u64, u128)> {
+    let handle = file.as_raw_handle();
+    let mut info = FILE_ID_INFO::default();
+    // Both calls borrow the open handle and write into the indicated structure.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&mut info as *mut FILE_ID_INFO).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } != 0
+    {
+        return Ok((
+            info.VolumeSerialNumber,
+            u128::from_le_bytes(info.FileId.Identifier),
+        ));
+    }
+
+    let mut legacy = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(handle, &mut legacy) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index = (u128::from(legacy.nFileIndexHigh) << 32) | u128::from(legacy.nFileIndexLow);
+    Ok((u64::from(legacy.dwVolumeSerialNumber), index))
+}
 
 fn verify_directory(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;

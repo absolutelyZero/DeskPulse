@@ -348,17 +348,91 @@ fn qr_pairing_and_two_way_file_transfer() {
             .id;
         let download = format!("/api/downloads/{id}");
         assert_eq!(http(address, "GET", &download, &[], b"").await.status, 401);
+        let head = http(
+            address,
+            "HEAD",
+            &download,
+            &[("Cookie", cookie), ("Range", "bytes=8-")],
+            b"",
+        )
+        .await;
+        assert_eq!(head.status, 200);
+        assert_eq!(head.header("content-length"), "12");
+        assert_eq!(head.header("accept-ranges"), "bytes");
+        assert!(head.body.is_empty());
+        assert_eq!(
+            snapshot(&runtime, Action::Snapshot)
+                .await
+                .sharing
+                .unwrap()
+                .transfers
+                .into_iter()
+                .find(|task| task.id == *id)
+                .unwrap()
+                .status,
+            device_hub_protocol::TransferStatus::Waiting
+        );
+        let etag = head.header("etag");
         let part = http(
             address,
             "GET",
             &download,
-            &[("Cookie", cookie), ("Range", "bytes=8-")],
+            &[
+                ("Cookie", cookie),
+                ("Range", "bytes=8-"),
+                ("If-Range", etag),
+            ],
             b"",
         )
         .await;
         assert_eq!(part.status, 206);
         assert_eq!(part.header("content-range"), "bytes 8-11/12");
         assert_eq!(part.body, b"file");
+        let first = http(
+            address,
+            "GET",
+            &download,
+            &[
+                ("Cookie", cookie),
+                ("Range", "bytes=0-7"),
+                ("If-Range", etag),
+            ],
+            b"",
+        )
+        .await;
+        assert_eq!(first.status, 206);
+        assert_eq!(first.header("content-range"), "bytes 0-7/12");
+        assert_eq!([first.body, part.body].concat(), b"desktop file");
+        let offers = http(address, "GET", "/api/session", &authenticated, b"")
+            .await
+            .json();
+        assert_eq!(offers["offers"][0]["status"], "complete");
+        assert_eq!(offers["offers"][0]["transferredBytes"], 12);
+        let unsatisfiable = http(
+            address,
+            "GET",
+            &download,
+            &[("Cookie", cookie), ("Range", "bytes=12-")],
+            b"",
+        )
+        .await;
+        assert_eq!(unsatisfiable.status, 416);
+        assert_eq!(unsatisfiable.header("content-range"), "bytes */12");
+        let stale = http(
+            address,
+            "GET",
+            &download,
+            &[
+                ("Cookie", cookie),
+                ("Range", "bytes=8-"),
+                ("If-Range", "\"stale\""),
+            ],
+            b"",
+        )
+        .await;
+        assert_eq!(stale.status, 200);
+        assert_eq!(stale.body, b"desktop file");
+
         let full = http(address, "GET", &download, &authenticated, b"").await;
         assert_eq!(full.status, 200);
         assert_eq!(full.body, b"desktop file");
@@ -441,6 +515,81 @@ async fn paired_browser(runtime: &Path, receiving: &Path) -> (String, String) {
     )
     .await;
     (address.to_owned(), cookie)
+}
+
+#[test]
+fn download_handles_empty_files_and_rejects_replaced_sources() {
+    use std::fs::{self, File, FileTimes};
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = temp.path().join("hub");
+    let receiving = temp.path().join("receiving");
+    let source = temp.path().join("source.txt");
+    let empty = temp.path().join("empty.txt");
+    fs::write(&source, b"first").unwrap();
+    fs::write(&empty, b"").unwrap();
+    let initial_time = fs::metadata(&source).unwrap().modified().unwrap();
+
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor.block_on(async {
+        let _service = Service::spawn(&runtime);
+        wait_for_service(&runtime).await;
+        let (address, cookie) = paired_browser(&runtime, &receiving).await;
+        let headers = [("Cookie", cookie.as_str())];
+        let device = snapshot(&runtime, Action::Snapshot)
+            .await
+            .sharing
+            .unwrap()
+            .devices
+            .pop()
+            .unwrap();
+        let state = snapshot(
+            &runtime,
+            Action::OfferFiles {
+                device_id: device.id,
+                paths: vec![source.clone(), empty],
+            },
+        )
+        .await
+        .sharing
+        .unwrap();
+        let path = |name| {
+            format!(
+                "/api/downloads/{}",
+                state
+                    .transfers
+                    .iter()
+                    .find(|task| task.name == name)
+                    .unwrap()
+                    .id
+            )
+        };
+        let empty_result = http(&address, "GET", &path("empty.txt"), &headers, b"").await;
+        assert_eq!(empty_result.status, 200);
+        assert_eq!(empty_result.header("content-length"), "0");
+        assert!(empty_result.body.is_empty());
+        let offers = http(&address, "GET", "/api/session", &headers, b"")
+            .await
+            .json();
+        assert_eq!(offers["offers"][1]["status"], "complete");
+
+        let replacement = temp.path().join("replacement.txt");
+        fs::write(&replacement, b"other").unwrap();
+        File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(initial_time))
+            .unwrap();
+        fs::rename(&source, temp.path().join("original.txt")).unwrap();
+        fs::rename(replacement, &source).unwrap();
+        let changed = http(&address, "GET", &path("source.txt"), &headers, b"").await;
+        assert_eq!(changed.status, 409);
+        assert_ne!(changed.body, b"other");
+    });
 }
 
 #[test]

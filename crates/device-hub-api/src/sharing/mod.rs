@@ -1,3 +1,4 @@
+mod download;
 mod http;
 mod storage;
 use storage::{Record, Store};
@@ -12,8 +13,7 @@ use device_hub_protocol::{
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt::Write,
-    fs::{self, Metadata},
-    io,
+    fs, io,
     net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     sync::{Arc, LockResult, Mutex},
@@ -109,8 +109,8 @@ fn valid_key(value: &str) -> bool {
 enum FileData {
     Upload,
     Download {
-        path: PathBuf,
-        fingerprint: Fingerprint,
+        source: download::Source,
+        coverage: download::Coverage,
     },
 }
 
@@ -118,27 +118,6 @@ struct Task {
     device_id: String,
     transfer: Transfer,
     data: FileData,
-}
-
-#[derive(Clone, Eq, PartialEq)]
-struct Fingerprint {
-    size: u64,
-    modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    inode: (u64, u64),
-}
-
-impl Fingerprint {
-    fn new(meta: &Metadata) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            size: meta.len(),
-            modified: meta.modified().ok(),
-            #[cfg(unix)]
-            inode: (meta.dev(), meta.ino()),
-        }
-    }
 }
 
 struct State {
@@ -354,7 +333,7 @@ impl Sharing {
                 let offers = tokio::task::spawn_blocking(move || {
                     paths
                         .into_iter()
-                        .map(|path| offer(path, &device_id))
+                        .map(|path| download::offer(path, &device_id))
                         .collect::<Result<Vec<_>>>()
                 })
                 .await
@@ -470,35 +449,6 @@ impl State {
         }
         Ok(())
     }
-}
-
-fn offer(path: PathBuf, device_id: &str) -> Result<Task> {
-    let path = fs::canonicalize(path)?;
-    let metadata = fs::metadata(&path)?;
-    if !metadata.is_file() || metadata.len() > MAX_FILE {
-        return Err(invalid("请选择不超过 10 GiB 的普通文件"));
-    }
-    let name = safe_name(
-        &path
-            .file_name()
-            .ok_or_else(|| invalid("文件名无效"))?
-            .to_string_lossy(),
-    )?;
-    Ok(Task {
-        device_id: device_id.to_owned(),
-        transfer: Transfer {
-            id: random_id()?,
-            name,
-            total_bytes: metadata.len(),
-            transferred_bytes: 0,
-            direction: Direction::Download,
-            status: TransferStatus::Waiting,
-        },
-        data: FileData::Download {
-            path,
-            fingerprint: Fingerprint::new(&metadata),
-        },
-    })
 }
 
 fn safe_name(name: &str) -> Result<String> {

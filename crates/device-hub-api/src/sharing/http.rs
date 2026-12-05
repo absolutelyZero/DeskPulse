@@ -8,12 +8,9 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use futures_util::StreamExt;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio_util::io::ReaderStream;
 
 const COOKIE: &str = "deskpulse_session";
 
@@ -45,7 +42,7 @@ pub(super) fn router(share: Arc<Share>) -> Router {
         .route("/api/uploads/{id}", get(upload_status))
         .route("/api/uploads/{id}/chunk", put(upload_chunk))
         .route("/api/uploads/{id}/complete", post(finish_upload))
-        .route("/api/downloads/{id}", get(download))
+        .route("/api/downloads/{id}", get(download::serve))
         .layer(DefaultBodyLimit::max(8 * 1024))
         .layer(middleware::from_fn_with_state(share.clone(), guard))
         .with_state(share)
@@ -194,7 +191,7 @@ fn session_from<'a>(state: &'a State, headers: &HeaderMap) -> Result<&'a Session
         .ok_or_else(denied)
 }
 
-fn approved(state: &State, headers: &HeaderMap) -> Result<String> {
+pub(super) fn approved(state: &State, headers: &HeaderMap) -> Result<String> {
     let session = session_from(state, headers)?;
     if !session.device.approved {
         return Err(denied());
@@ -514,142 +511,4 @@ async fn finish_upload(
     task.transfer = published.clone();
     state.committed_bytes += published.total_bytes;
     Ok(Json(published))
-}
-
-fn range(header: Option<&HeaderValue>, size: u64) -> Option<(u64, u64)> {
-    let Some(header) = header else {
-        return Some((0, size));
-    };
-    if size == 0 {
-        return None;
-    }
-    let (start, end) = header
-        .to_str()
-        .ok()?
-        .strip_prefix("bytes=")?
-        .split_once('-')?;
-    if start.is_empty() {
-        let suffix = end.parse::<u64>().ok()?;
-        return (suffix != 0).then(|| (size.saturating_sub(suffix), size));
-    }
-    let start = start.parse::<u64>().ok()?;
-    let stop = if end.is_empty() {
-        size
-    } else {
-        end.parse::<u64>().ok()?.saturating_add(1).min(size)
-    };
-    (start < stop).then_some((start, stop))
-}
-
-async fn download(
-    Extract(share): Extract<Arc<Share>>,
-    RoutePath(id): RoutePath<String>,
-    headers: HeaderMap,
-) -> Result<Response> {
-    let (device, name, size, path, expected) = {
-        let state = locked(share.state.lock())?;
-        let device = approved(&state, &headers)?;
-        let task = state
-            .tasks
-            .iter()
-            .find(|task| {
-                task.transfer.id == id
-                    && task.device_id == device
-                    && task.transfer.status != TransferStatus::Cancelled
-            })
-            .ok_or_else(missing)?;
-        let FileData::Download { path, fingerprint } = &task.data else {
-            return Err(missing());
-        };
-        (
-            device,
-            task.transfer.name.clone(),
-            task.transfer.total_bytes,
-            path.clone(),
-            fingerprint.clone(),
-        )
-    };
-    let _permit = share
-        .transfers
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| limit())?;
-    let mut file = tokio::fs::File::open(path).await?;
-    if Fingerprint::new(&file.metadata().await?) != expected {
-        return Err(TransferError(
-            StatusCode::CONFLICT,
-            "电脑上的源文件已改变，请重新分享",
-        ));
-    }
-    let etag = format!("\"{id}\"");
-    let requested_range = headers.get(header::RANGE).filter(|_| {
-        headers
-            .get(header::IF_RANGE)
-            .is_none_or(|validator| *validator == etag.as_str())
-    });
-    let Some((start, stop)) = range(requested_range, size) else {
-        return Ok((
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            [(header::CONTENT_RANGE, format!("bytes */{size}"))],
-        )
-            .into_response());
-    };
-    file.seek(io::SeekFrom::Start(start)).await?;
-    let mut progress = start;
-    let stream = ReaderStream::new(file.take(stop - start)).map(move |chunk| {
-        let _keep_permit = &_permit;
-        let bytes = chunk?;
-        let mut state = share
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("state unavailable"))?;
-        if !state.open
-            || !state
-                .sessions
-                .values()
-                .any(|session| session.device.id == device && session.deadline > Instant::now())
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "session closed",
-            ));
-        }
-        let task = state
-            .tasks
-            .iter_mut()
-            .find(|task| {
-                task.transfer.id == id && task.transfer.status != TransferStatus::Cancelled
-            })
-            .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "download cancelled"))?;
-        let previous = progress;
-        progress += bytes.len() as u64;
-        if previous <= task.transfer.transferred_bytes {
-            task.transfer.transferred_bytes = task.transfer.transferred_bytes.max(progress);
-            task.transfer.status = if task.transfer.transferred_bytes == size {
-                TransferStatus::Complete
-            } else {
-                TransferStatus::Running
-            };
-        }
-        Ok(bytes)
-    });
-    let encoded_name = utf8_percent_encode(&name, NON_ALPHANUMERIC);
-    let mut response = Response::builder()
-        .header(header::ETAG, etag)
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename*=UTF-8''{encoded_name}"),
-        )
-        .header(header::CONTENT_LENGTH, stop - start);
-    if requested_range.is_some() {
-        response = response.status(StatusCode::PARTIAL_CONTENT).header(
-            header::CONTENT_RANGE,
-            format!("bytes {start}-{}/{size}", stop - 1),
-        );
-    }
-    response
-        .body(Body::from_stream(stream))
-        .map_err(|_| TransferError(StatusCode::INTERNAL_SERVER_ERROR, "无法生成下载响应"))
 }
