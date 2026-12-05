@@ -78,12 +78,14 @@ pub const APPS: &[AppRule] = &[
 pub struct Candidate {
     pub relative: PathBuf,
     pub kind: &'static str,
+    pub review_only: bool,
 }
 
 fn add(candidates: &mut Vec<Candidate>, root: &Path, leaves: &[&'static str]) {
     candidates.extend(leaves.iter().map(|&kind| Candidate {
         relative: root.join(kind),
         kind,
+        review_only: false,
     }));
 }
 
@@ -163,6 +165,24 @@ pub fn candidates(rule: &AppRule, profiles: impl Fn(&Path) -> Vec<String>) -> Ve
     list.extend(rule.extra.iter().map(|&relative| Candidate {
         relative: PathBuf::from(relative),
         kind: relative.rsplit('/').next().unwrap_or(relative),
+        review_only: true,
     }));
     list
+}
+
+pub fn is_running(app: &str, bundles: &str) -> bool {
+    let Some(rule) = APPS.iter().find(|rule| rule.name == app) else {
+        return false;
+    };
+    bundles.lines().any(|running| {
+        let matches_bundle = |bundle: &str| {
+            let Some(prefix) = running.get(..bundle.len()) else {
+                return false;
+            };
+            prefix.eq_ignore_ascii_case(bundle)
+                && (running.len() == bundle.len() || running.as_bytes()[bundle.len()] == b'.')
+        };
+        rule.bundles.iter().any(|bundle| matches_bundle(bundle))
+            || (app == "Xcode" && matches_bundle("com.apple.dt.Xcode"))
+    })
 }

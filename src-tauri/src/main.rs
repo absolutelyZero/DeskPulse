@@ -15,7 +15,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 #[derive(Default)]
 struct Session {
@@ -64,7 +64,8 @@ async fn scan_folder(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let result = if caches {
-            Ok(scan::caches(&root, &state.cancelled))
+            scan::running_bundle_ids()
+                .map(|running| scan::caches(&root, &state.cancelled, &running))
         } else {
             scan::disk(&root, &state.cancelled).map_err(|error| error.to_string())
         };
@@ -127,17 +128,39 @@ async fn trash_cache(
         if session.active || !session.caches {
             return Err("请先扫描应用缓存".into());
         }
-        let index = session
-            .rows
-            .iter()
-            .position(|entry| entry.path == path && entry.skipped == 0)
-            .ok_or_else(|| "请先完整扫描此缓存".to_owned())?;
-        if !scan::validates(&home, &session.rows[index]) {
-            return Err("缓存路径已变化，请重新扫描".into());
+        scan::cleanup::move_cache(&home, &mut session.rows, &path, None, |path| {
+            trash::delete(path).map_err(|error| error.to_string())
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn trash_caches(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<scan::cleanup::BatchResult, String> {
+    if !cfg!(target_os = "macos") || window.label() != "main" {
+        return Err("批量清理仅支持 macOS 主窗口".into());
+    }
+    let home = home(&app)?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut session = state.session.lock().map_err(|error| error.to_string())?;
+        if session.active || !session.caches {
+            return Err("请先扫描应用缓存".into());
         }
-        trash::delete(&path).map_err(|error| error.to_string())?;
-        session.rows.remove(index);
-        Ok(())
+        let running = scan::running_bundle_ids()?;
+        Ok(scan::cleanup::move_batch(
+            &home,
+            &mut session.rows,
+            paths,
+            &running,
+            |path| trash::delete(path).map_err(|error| error.to_string()),
+        ))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -176,6 +199,7 @@ macro_rules! handler {
             cancel_scan,
             reveal,
             trash_cache,
+            trash_caches,
             status::system_status,
             status::open_main,
             status::open_dashboard,

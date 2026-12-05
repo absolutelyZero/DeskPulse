@@ -7,6 +7,7 @@ export interface Entry {
   skipped: number;
   directory: boolean;
   app?: string;
+  cleanup?: 'recommended' | 'review' | 'running';
 }
 
 export interface ScanReport {
@@ -14,6 +15,11 @@ export interface ScanReport {
   rows: Entry[];
   skipped: number;
   cache_apps?: CacheApp[];
+}
+
+export interface BatchCleanupResult {
+  moved: string[];
+  skipped: { path: string; reason: string }[];
 }
 
 export const totalOf = (rows: Entry[]) => rows.reduce((sum, row) => sum + BigInt(row.bytes), 0n);

@@ -1,6 +1,6 @@
 # 桌面脉搏 · DeskPulse
 
-桌面脉搏（DeskPulse）是一款 macOS 和 Windows 桌面应用。界面使用 Vue 3 和 TypeScript，Tauri 2 负责连接前端与 Rust 后端，两份 Objective-C 源文件负责调用 macOS 原生 API。
+桌面脉搏（DeskPulse）是一款 macOS 和 Windows 桌面应用。界面使用 Vue 3 和 TypeScript，Tauri 2 负责连接前端与 Rust 后端，Objective-C 桥接代码负责调用 macOS 原生 API。
 
 系统设计、进程与窗口边界、平台契约和迁移计划见 [架构设计](docs/ARCHITECTURE.md)。新增设备互传的方案见 [互传架构](docs/DEVICE-HUB-ARCHITECTURE.md)。
 
@@ -72,7 +72,7 @@ Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备�
 
 ## 必须保留的行为
 
-- 磁盘分析只读。清理只预览允许列表内的缓存，执行前重新校验选中路径，通过校验后将其移入 macOS 废纸篓。含符号链接的路径和扫描不完整的缓存不可清理。
+- 磁盘分析只读。清理只预览允许列表内的缓存，执行前重新校验选中路径，通过校验后将其移入 macOS 废纸篓。含符号链接的路径和扫描不完整的缓存不可清理。批量清理在 `ui/workspace/CleanupDialog.vue` 预览和勾选，后端通过 `src-tauri/src/scan/cleanup.rs` 逐项处理，并在执行前重新读取运行中的应用。
 - 菜单截图和快速截图都先冻结屏幕画面，再切换焦点。图像命令传输二进制 PNG 数据，OCR 使用 macOS Vision。
 - 主窗口状态面板和菜单栏弹窗共用 Rust 采样器。传感器读数不可用时按缺失值处理。监控视图未激活时，前端停止后台轮询。
 - 天气请求向配置的服务商发送所选城市的坐标。保留本地缓存、数据来源标注及使用历史缓存的回退逻辑。

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DashboardPage from './DashboardPage.vue';
+import CleanupDialog from './CleanupDialog.vue';
 import TransferPage from './transfer/TransferPage.vue';
 import { brandIcon } from '../shared/brand';
 import { size } from '../shared/format';
 import { changeTheme, readTheme, syncNativeTheme, type ThemePreference } from '../shared/theme';
 import { errorText, invoke } from '../shared/tauri';
-import { buildTreemap, totalOf, type CacheApp, type Entry, type ScanReport } from './storage';
+import { buildTreemap, totalOf, type BatchCleanupResult, type CacheApp, type Entry, type ScanReport } from './storage';
 
 type Page = 'disk' | 'caches' | 'dashboard' | 'transfer';
 const page = ref<Page>('disk');
@@ -38,6 +39,7 @@ const entries = ref<HTMLElement>();
 const map = ref<HTMLElement>();
 const confirmation = ref<HTMLDialogElement>();
 const confirmed = ref<Entry>();
+const cleanupDialog = ref<InstanceType<typeof CleanupDialog>>();
 const mapWidth = ref(0);
 const mapHeight = ref(0);
 const tiles = computed(() => buildTreemap(rows.value, filter.value, mapWidth.value, mapHeight.value));
@@ -181,6 +183,32 @@ async function finishTrash(): Promise<void> {
   }
 }
 
+async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
+  if (busy.value || !cached.value) throw new Error('请先完成应用缓存扫描');
+  operation.value = 'trash';
+  status.value = '正在移到废纸篓…';
+  try {
+    const result = await invoke<BatchCleanupResult>('trash_caches', { paths });
+    const moved = new Set(result.moved);
+    const removedByApp = new Map<string, number>();
+    allRows.value = allRows.value.filter(row => {
+      if (!moved.has(row.path)) return true;
+      if (row.app) removedByApp.set(row.app, (removedByApp.get(row.app) ?? 0) + 1);
+      return false;
+    });
+    apps.value = apps.value.map(app => ({ ...app, candidates: app.candidates - (removedByApp.get(app.name) ?? 0) }));
+    selected.value = -1;
+    cachePage.value = 0;
+    cacheStatus('已移到废纸篓 ' + result.moved.length + ' 项 · ');
+    return result;
+  } catch (reason) {
+    status.value = errorText(reason);
+    throw reason;
+  } finally {
+    operation.value = null;
+  }
+}
+
 const nativeTools = ref(false);
 const themeDialog = ref<HTMLDialogElement>();
 const theme = ref(readTheme());
@@ -283,6 +311,8 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
         <button v-show="!cached" id="back" :disabled="busy || !stackDepth" aria-label="返回上一级" @click="back">‹ 返回</button>
         <div id="location" class="path" :title="location || undefined">{{ cached ? '应用缓存预览' : location || (hasScan ? '个人目录' : '选择一个文件夹') }}</div>
         <button id="refresh" :disabled="busy || !hasScan" @click="scan(location, cached)">重新扫描</button>
+        <button v-if="cached" type="button" class="primary" aria-haspopup="dialog" :disabled="busy || !!error"
+          @click="cleanupDialog?.open(allRows)">一键清理</button>
         <button v-show="operation === 'scan'" id="cancel" :disabled="cancelling"
           @click="cancelling = true; status = '正在取消扫描…'; command('cancel_scan')">取消扫描</button>
       </div>
@@ -308,6 +338,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
   </main>
   <DashboardPage :active="page === 'dashboard'" />
   <TransferPage :active="page === 'transfer'" />
+  <CleanupDialog ref="cleanupDialog" :apply="applyCleanup" />
   <dialog id="confirmation" ref="confirmation" @close="finishTrash">
     <form method="dialog">
       <h2>移到废纸篓？</h2>

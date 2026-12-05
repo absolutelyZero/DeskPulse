@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Serialize;
 
 mod cache_rules;
+pub mod cleanup;
 
 use cache_rules::{candidates, APPS};
 
@@ -125,6 +126,16 @@ pub struct Entry {
     cache_relative: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<CleanupEligibility>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupEligibility {
+    Recommended,
+    Review,
+    Running,
 }
 
 #[derive(Clone, Serialize)]
@@ -152,6 +163,7 @@ fn row(path: &Path, title: &str, usage: Usage, identity: String, directory: bool
         identity,
         cache_relative: None,
         app: None,
+        cleanup: None,
     }
 }
 
@@ -247,7 +259,7 @@ fn profiles(home: &Path, relative: &Path) -> Vec<String> {
         .collect()
 }
 
-pub fn caches(home: &Path, cancelled: &AtomicBool) -> Scan {
+pub fn caches(home: &Path, cancelled: &AtomicBool, running: &str) -> Scan {
     let mut rows = Vec::new();
     let mut cache_apps = Vec::new();
     let mut seen = HashSet::new();
@@ -257,6 +269,7 @@ pub fn caches(home: &Path, cancelled: &AtomicBool) -> Scan {
             break;
         }
         let mut count = 0;
+        let in_use = cache_rules::is_running(rule.name, running);
         for candidate in candidates(rule, |root| profiles(home, root)) {
             if cancelled.load(Ordering::Relaxed) {
                 break;
@@ -272,6 +285,13 @@ pub fn caches(home: &Path, cancelled: &AtomicBool) -> Scan {
             let mut entry = row(&path, candidate.kind, usage, identity(&meta), true);
             entry.app = Some(rule.name);
             entry.cache_relative = Some(candidate.relative);
+            entry.cleanup = Some(if in_use {
+                CleanupEligibility::Running
+            } else if candidate.review_only {
+                CleanupEligibility::Review
+            } else {
+                CleanupEligibility::Recommended
+            });
             rows.push(entry);
             count += 1;
         }
@@ -297,6 +317,38 @@ pub fn validates(home: &Path, entry: &Entry) -> bool {
         .is_some_and(|(expected, meta)| {
             expected == Path::new(&entry.path) && identity(&meta) == entry.identity
         })
+}
+
+pub fn cache_in_use(entry: &Entry, running: &str) -> bool {
+    entry
+        .app
+        .is_some_and(|app| cache_rules::is_running(app, running))
+}
+
+#[cfg(target_os = "macos")]
+pub fn running_bundle_ids() -> Result<String, String> {
+    use std::ffi::{c_char, CStr};
+
+    extern "C" {
+        fn dl_running_bundle_ids() -> *mut c_char;
+        fn dl_free_text(text: *mut c_char);
+    }
+
+    // The native function returns a newly allocated C string or null on allocation failure.
+    unsafe {
+        let ids = dl_running_bundle_ids();
+        if ids.is_null() {
+            return Err("无法读取正在运行的应用".into());
+        }
+        let result = CStr::from_ptr(ids).to_string_lossy().into_owned();
+        dl_free_text(ids);
+        Ok(result)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn running_bundle_ids() -> Result<String, String> {
+    Ok(String::new())
 }
 
 #[cfg(all(test, unix))]
@@ -339,7 +391,7 @@ mod tests {
         symlink(&denied_profile, &linked_profile).unwrap();
 
         let cancelled = AtomicBool::new(false);
-        let report = caches(root, &cancelled);
+        let report = caches(root, &cancelled, "");
         assert_eq!(report.cache_apps.len(), 34);
         assert!(report.cache_apps.iter().all(|app| app.candidates > 0));
         assert_eq!(report.rows.len(), 36);
@@ -376,7 +428,7 @@ mod tests {
         assert_eq!(row.bytes, "5");
         assert!(row.directory);
 
-        let report = caches(root, &cancelled);
+        let report = caches(root, &cancelled, "");
         assert_eq!(report.cache_apps.len(), 34);
         assert_eq!(report.rows.len(), 1);
         let entry = &report.rows[0];
