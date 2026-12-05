@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>DeskPulse 互传</title>
+    <link rel="stylesheet" href="/phone.css">
+    <script src="/phone.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="brand">DeskPulse</p>
+        <h1>互传</h1>
+      </header>
+      <section id="pairing">
+        <p id="connection" role="status">正在检查连接…</p>
+        <form id="pair-form" hidden>
+          <label for="device-name">设备名称</label>
+          <input id="device-name" maxlength="32" placeholder="我的手机">
+          <button>申请配对</button>
+        </form>
+      </section>
+      <div id="connected" hidden>
+        <section>
+          <h2>发送到电脑</h2>
+          <label class="file-field" for="files">选择文件</label>
+          <input id="files" type="file" multiple>
+          <p id="upload-status" role="status"></p>
+          <progress id="upload-progress" hidden></progress>
+          <button id="retry" type="button" hidden>继续发送</button>
+        </section>
+        <section>
+          <h2>从电脑接收</h2>
+          <ul id="offers"></ul>
+          <p id="empty">等待电脑选择文件</p>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

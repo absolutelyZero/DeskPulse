@@ -21,4 +21,4 @@ device-hub-core = { path = "crates/device-hub-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 device-hub-api = { path = "crates/device-hub-api" }
-tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "net", "rt", "sync", "time"] }

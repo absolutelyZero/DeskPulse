@@ -53,12 +53,14 @@ Windows 构建提供磁盘分析、系统状态和天气。原生截图、OCR、
 
 ## 互传开发
 
-互传位于主窗口「状态」右侧。当前主窗口可通过受限 IPC 查询、启动和停止独立 Daemon。macOS 使用用户私有 Unix Socket，Windows 使用限当前用户的 Named Pipe。切换 Tab 或关闭桌面窗口时，已运行的服务继续可重连。手机配对与文件流待接入。域模型和本机 IPC 可以脱离 Tauri 测试。
+互传位于主窗口「状态」右侧。当前主窗口可通过受限 IPC 查询、启动和停止独立 Daemon。macOS 使用用户私有 Unix Socket，Windows 使用限当前用户的 Named Pipe。切换 Tab 或关闭桌面窗口时，已运行的服务继续可重连。局域网互传通过显式确认的 HTTP 开启。手机扫码后，需在电脑上同意，才能上传文件或下载电脑分享的文件。接收默认写入下载目录下的 DeskPulse 文件夹，也可以在开启前选择其他目录。域模型、本机 IPC 和双向文件流可以脱离 Tauri 测试。
 
 ```sh
 cargo test --locked -p device-hub-domain -p device-hub-protocol -p device-hub-core -p device-hub-api -p device-hub-daemon
 cargo run --locked -p device-hub-daemon -- --check
 ```
+
+当前支持共享会话内按偏移续传，Daemon 重启后需重新配对和发送。正式分发的 HTTPS 信任方案、持久化任务历史和跨重启续传待实现。
 
 Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备同架构的 sidecar。根 `Cargo.lock` 供整个 Cargo Workspace 共用。`.cargo/config.toml` 将构建产物保留在 `src-tauri/target/`。
 

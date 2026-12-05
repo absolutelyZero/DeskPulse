@@ -1,4 +1,6 @@
-use device_hub_protocol::{Action, HubSnapshot, Reply, Request, ServiceState, PROTOCOL_VERSION};
+use device_hub_protocol::{Action, Reply, Request, PROTOCOL_VERSION};
+use sharing::Sharing;
+mod sharing;
 use serde::{de::DeserializeOwned, Serialize};
 use std::{fs, io, path::Path, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -7,7 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg_attr(windows, path = "windows.rs")]
 mod local;
 
-const MAX_MESSAGE: usize = 4 * 1024;
+const MAX_MESSAGE: usize = 128 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 async fn read_message<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<T> {
@@ -41,12 +43,20 @@ async fn write_message<T: Serialize>(
 }
 
 pub async fn request(runtime: &Path, action: Action) -> io::Result<Option<Reply>> {
+    request_version(runtime, PROTOCOL_VERSION, action).await
+}
+
+pub async fn request_version(
+    runtime: &Path,
+    protocol_version: u16,
+    action: Action,
+) -> io::Result<Option<Reply>> {
     tokio::time::timeout(TIMEOUT, async {
         let Some(mut stream) = local::connect(runtime).await? else {
             return Ok(None);
         };
         let request = Request {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version,
             action,
         };
         write_message(&mut stream, &request).await?;
@@ -75,20 +85,24 @@ pub async fn serve(runtime: &Path) -> io::Result<()> {
         Err(fs::TryLockError::Error(error)) => return Err(error),
     }
     let mut listener = local::Listener::bind(&runtime)?;
+    let mut sharing = Sharing::default();
     loop {
         let mut stream = match listener.accept().await {
             Ok(stream) => stream,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
             Err(error) => return Err(error),
         };
-        let served = tokio::time::timeout(TIMEOUT, respond(&mut stream)).await;
+        let served = tokio::time::timeout(TIMEOUT, respond(&mut stream, &mut sharing)).await;
         if matches!(served, Ok(Ok(true))) {
             return Ok(());
         }
     }
 }
 
-async fn respond(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<bool> {
+async fn respond(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    sharing: &mut Sharing,
+) -> io::Result<bool> {
     let request: Request = read_message(stream).await?;
     let (reply, stop) = if request.protocol_version != PROTOCOL_VERSION {
         (
@@ -99,13 +113,16 @@ async fn respond(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Resu
         )
     } else {
         match request.action {
-            Action::Snapshot => (
-                Reply::Snapshot {
-                    snapshot: HubSnapshot::new(ServiceState::Idle),
-                },
-                false,
-            ),
             Action::Stop => (Reply::Stopped, true),
+            action => {
+                let reply = match sharing.apply(action).await {
+                    Ok(snapshot) => Reply::Snapshot { snapshot },
+                    Err(error) => Reply::Rejected {
+                        message: error.message().to_owned(),
+                    },
+                };
+                (reply, false)
+            }
         }
     };
     write_message(stream, &reply).await?;
@@ -132,7 +149,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(!respond(&mut server).await.unwrap());
+            assert!(!respond(&mut server, &mut Sharing::default()).await.unwrap());
             assert_eq!(
                 read_message::<Reply>(&mut client).await.unwrap(),
                 Reply::Incompatible {
