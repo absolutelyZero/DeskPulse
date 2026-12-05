@@ -12,6 +12,7 @@ interface Controls {
   'combine': HTMLSelectElement;
   'delay': HTMLInputElement;
   'overlap': HTMLInputElement;
+  'apply-overlap': HTMLButtonElement;
   'set-region': HTMLButtonElement;
   'next-frame': HTMLButtonElement;
   'cancel-region': HTMLButtonElement;
@@ -39,6 +40,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
   let actions: Mark[] = [], undone: Mark[] = [];
   let busy = false, queued = false, pendingExternal = false;
   let region: Region;
+  let pendingScrollFrame: HTMLImageElement | HTMLCanvasElement | undefined;
   let regionReference: { screen: Region; image: HTMLImageElement; previous: {
     base: HTMLCanvasElement; actions: Mark[]; undone: Mark[]; region: Region
   }};
@@ -55,6 +57,8 @@ export function mountWorkbench(root: HTMLElement): () => void {
     node('set-region').hidden = !scroll || !!regionReference;
     node('next-frame').hidden = !scroll || !region || !!regionReference;
     node('cancel-region').hidden = !regionReference;
+    node('apply-overlap').hidden = !scroll || !pendingScrollFrame;
+    node('apply-overlap').disabled = busy || !node('overlap').value || !node('overlap').checkValidity();
     for (const id of ['set-region', 'next-frame', 'cancel-region'] as const) node(id).disabled = busy;
     node('combine').disabled = busy || !!regionReference;
     for (const button of root.querySelectorAll<HTMLButtonElement>('[data-capture], #import')) button.disabled = busy || !!regionReference;
@@ -181,9 +185,15 @@ export function mountWorkbench(root: HTMLElement): () => void {
   };
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && regionReference) { restoreBeforeRegion(); return; }
-    if (!event.metaKey || event.key.toLowerCase() !== 'z' || root.querySelector('dialog[open]')) return;
-    event.preventDefault();
-    (event.shiftKey ? node('redo') : node('undo')).click();
+    if (!event.metaKey || root.querySelector('dialog[open]') || event.target instanceof HTMLInputElement) return;
+    const key = event.key.toLowerCase();
+    if (key === 'z') {
+      event.preventDefault();
+      node(event.shiftKey ? 'redo' : 'undo').click();
+    } else if (key === 'c' || key === 's') {
+      event.preventDefault();
+      node(key === 'c' ? 'copy' : 'save').click();
+    }
   }, { signal: listeners.signal });
 
   async function decode(blob: Blob): Promise<HTMLImageElement> {
@@ -210,7 +220,27 @@ export function mountWorkbench(root: HTMLElement): () => void {
     return image;
   }
 
-  function findOverlap(before, after) {
+  function matchesTail(before: HTMLCanvasElement, after: HTMLImageElement | HTMLCanvasElement): boolean {
+    if (before.height < after.height) return false;
+    const sample = document.createElement('canvas');
+    sample.width = after.width;
+    sample.height = Math.min(128, after.height);
+    const previous = before.getContext('2d');
+    const next = sample.getContext('2d', { willReadFrequently: true });
+    for (let y = 0; y < after.height; y += sample.height) {
+      const rows = Math.min(sample.height, after.height - y);
+      next.clearRect(0, 0, after.width, rows);
+      next.drawImage(after, 0, y, after.width, rows, 0, 0, after.width, rows);
+      const tail = previous.getImageData(0, before.height - after.height + y, after.width, rows).data;
+      const frame = next.getImageData(0, 0, after.width, rows).data;
+      if (tail.some((value, index) => value !== frame[index])) return false;
+    }
+    return true;
+  }
+
+  function findOverlap(before: HTMLCanvasElement, after: HTMLImageElement | HTMLCanvasElement, manual: number | null) {
+    if (matchesTail(before, after)) return 'unchanged';
+    if (manual !== null) return manual;
     const stride = Math.max(1, Math.ceil(after.height / 630));
     const width = Math.min(104, after.width);
     const height = Math.min(before.height, after.height);
@@ -264,7 +294,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
     if (pendingExternal) takePending();
   }
 
-  function assemble(image: HTMLImageElement | HTMLCanvasElement, mode: string) {
+  function assemble(image: HTMLImageElement | HTMLCanvasElement, mode: string): boolean {
     if (!base || mode === 'replace') {
       base = bitmap(image);
       actions = [];
@@ -274,10 +304,22 @@ export function mountWorkbench(root: HTMLElement): () => void {
       if (mode === 'scroll') {
         if (base.width !== image.width) throw new Error('滚动片段宽度不同，请以相同宽度重新框选');
         const override = node('overlap').value;
-        overlap = override === '' ? findOverlap(base, image) : Number(override);
-        if (overlap === null || !Number.isInteger(overlap) || overlap < 0 || overlap >= Math.min(base.height, image.height)) {
-          throw new Error('无法确定重叠区。请多留一些重复内容，或输入正确的重叠像素');
+        const match = findOverlap(base, image, override === '' ? null : Number(override));
+        if (match === 'unchanged') {
+          pendingScrollFrame = undefined;
+          status('画面没有变化。滚动一段再继续截取');
+          controls();
+          return false;
         }
+        if (match === null || !Number.isInteger(match) || match < 0 || match >= Math.min(base.height, image.height)) {
+          pendingScrollFrame = image;
+          status(override === ''
+            ? '无法确认重叠。片段已保留，可输入重叠像素后重试'
+            : '重叠像素超出范围。请调整后再应用');
+          controls();
+          return false;
+        }
+        overlap = match;
       }
       const width = Math.max(base.width, image.width);
       const height = base.height + image.height - overlap;
@@ -292,12 +334,14 @@ export function mountWorkbench(root: HTMLElement): () => void {
       base = next;
       actions = actions.filter(mark => mark.type !== 'crop');
     }
+    pendingScrollFrame = undefined;
     undone = [];
     canvas.width = base.width;
     canvas.height = base.height;
     render();
     status(base.width + ' × ' + base.height + ' 像素');
     controls();
+    return true;
   }
 
   async function run(operation) {
@@ -339,9 +383,8 @@ export function mountWorkbench(root: HTMLElement): () => void {
     node('overlap-control').hidden = mode !== 'scroll';
     tip.hidden = mode === 'replace';
     tip.textContent = mode === 'scroll'
-      ? '先截取第一段，滚动一点后重新框选相同宽度，保留一段重复内容以便拼接。'
+      ? '缓慢滚动并保留一段重复内容。重叠无法自动匹配时，可手动输入像素。'
       : '选「窗口」逐个截图，按截取顺序纵向合成，保留各窗口阴影。';
-    if (mode === 'scroll') tip.textContent = '可重新框选相同宽度，或固定主屏幕范围后逐段滚动。请保留一段重复内容。';
     controls();
   };
 
@@ -365,6 +408,12 @@ export function mountWorkbench(root: HTMLElement): () => void {
     status('三秒后抓取固定范围，请先滚动一点并停下');
     const bytes = await call<ArrayBuffer>('capture_screen', { mode: 'fixed', delayed: true, region });
     await acceptBytes(bytes, 'scroll');
+  });
+  node('overlap').oninput = controls;
+  node('apply-overlap').onclick = () => run(async () => {
+    if (pendingScrollFrame && node('overlap').value !== '' && assemble(pendingScrollFrame, 'scroll')) {
+      node('overlap').value = '';
+    }
   });
   node('import').onclick = () => node('file').click();
   node('file').onchange = () => {

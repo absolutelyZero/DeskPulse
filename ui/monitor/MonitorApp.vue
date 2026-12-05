@@ -10,9 +10,9 @@ import WeatherPanel from './WeatherPanel.vue';
 const tab = ref<'system' | 'weather'>('system');
 const { sample, lastSample, error, refresh } = useStatus(() => tab.value === 'system');
 const actionError = ref('');
-async function run(command: string): Promise<void> {
+async function run(command: string, args?: Record<string, unknown>): Promise<void> {
   actionError.value = '';
-  try { await invoke(command); }
+  try { await invoke(command, args); }
   catch (reason) { actionError.value = errorText(reason); }
 }
 </script>
@@ -26,7 +26,7 @@ async function run(command: string): Promise<void> {
     </div>
     <div class="monitor-actions">
       <button id="open" @click="run('open_dashboard')">详细状态</button>
-      <button id="open-capture" @click="run('open_capture')">截图</button>
+      <button id="open-capture" title="直接框选 · ⌘⇧X" @click="run('start_capture_overlay', { delayed: false })">截图</button>
     </div>
   </header>
   <nav class="monitor-tabs" aria-label="菜单栏面板">

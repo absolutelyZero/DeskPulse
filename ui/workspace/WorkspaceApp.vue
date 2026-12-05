@@ -251,7 +251,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
     </nav>
     <div class="main-header-actions">
       <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.open()">主题</button>
-      <button v-if="nativeTools" id="capture-open" @click="command('open_capture')">截图</button>
+      <button v-if="nativeTools" id="capture-open" title="直接框选 · ⌘⇧X" @click="command('start_capture_overlay', { delayed: false })">截图</button>
       <button v-show="diskVisible" id="choose" class="primary" :disabled="busy" @click="choose">选择文件夹…</button>
     </div>
   </header>

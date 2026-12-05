@@ -1,11 +1,16 @@
 import { invoke, type Region } from '../shared/tauri';
 import { paint, type Mark, type Point, type Rect } from './annotation';
+import { pixelBounds, readLastArea, rememberArea } from './selection';
 
 interface Controls {
   'desktop': HTMLCanvasElement;
   'dimensions': HTMLOutputElement;
   'color': HTMLInputElement;
   'undo': HTMLButtonElement;
+  'redo': HTMLButtonElement;
+  'last-area': HTMLButtonElement;
+  'open-workbench': HTMLButtonElement;
+  'loupe-canvas': HTMLCanvasElement;
   'dismiss': HTMLButtonElement;
   'ocr': HTMLButtonElement;
   'edit': HTMLButtonElement;
@@ -30,9 +35,13 @@ export function mountOverlay(root: HTMLElement): () => void {
   const frame = element('frame');
   const tools = element('tools');
   const dimensions = element('dimensions');
+  const startActions = element('start-actions');
+  const loupe = element('loupe');
+  const loupeContext = element('loupe-canvas').getContext('2d');
   const toolKeys = { v: 'select', r: 'rect', o: 'ellipse', a: 'arrow', p: 'pen', t: 'text', m: 'pixel', s: 'step', h: 'spotlight' };
   let image: HTMLImageElement, selection: Rect, preview: Mark;
-  let gesture: { type: 'resize' | 'move' | 'new' | 'mark'; edge?: string; start: Point; initial?: Rect };
+  let gesture: { type: 'resize' | 'move' | 'new' | 'mark'; edge?: string; start: Point; initial?: Rect; pointerId?: number };
+  let lastArea: Rect | null = null;
   let marks: Mark[] = [], undone: Mark[] = [], mode = 'select';
   let busy = false, loading = false, queued = false;
 
@@ -80,13 +89,17 @@ export function mountOverlay(root: HTMLElement): () => void {
     frame.hidden = !selection;
     dimensions.hidden = !selection;
     tools.hidden = !selection || !!gesture;
+    startActions.hidden = !!selection || !!gesture || loading;
+    element('last-area').hidden = !lastArea;
     element('undo').disabled = busy || !marks.length;
+    element('redo').disabled = busy || !undone.length;
     if (!selection) return;
     const sx = innerWidth / desktop.width;
     const sy = innerHeight / desktop.height;
     const x = selection.x * sx, y = selection.y * sy, width = selection.w * sx, height = selection.h * sy;
     Object.assign(frame.style, {left: x + 'px', top: y + 'px', width: width + 'px', height: height + 'px'});
-    dimensions.textContent = Math.round(selection.w) + ' × ' + Math.round(selection.h);
+    const area = pixelBounds(selection);
+    dimensions.textContent = area.w + ' × ' + area.h;
     dimensions.style.left = clamp(x, 6, innerWidth - dimensions.offsetWidth - 6) + 'px';
     dimensions.style.top = Math.max(6, y - dimensions.offsetHeight - 6) + 'px';
     if (!tools.hidden) {
@@ -95,6 +108,30 @@ export function mountOverlay(root: HTMLElement): () => void {
       tools.style.top = clamp(preferred, 6, Math.max(6, innerHeight - tools.offsetHeight - 6)) + 'px';
       tools.style.left = clamp(x + width - tools.offsetWidth, 6, innerWidth - tools.offsetWidth - 6) + 'px';
     }
+  }
+
+  function showLoupe(event: PointerEvent): void {
+    if (!image || busy || (selection && gesture?.type !== 'new' && gesture?.type !== 'resize')) {
+      loupe.hidden = true;
+      return;
+    }
+    const p = point(event);
+    const x = Math.min(desktop.width - 1, Math.floor(p.x));
+    const y = Math.min(desktop.height - 1, Math.floor(p.y));
+    const originX = x - 6, originY = y - 6;
+    const left = Math.max(0, originX), top = Math.max(0, originY);
+    const width = Math.min(desktop.width, originX + 13) - left;
+    const height = Math.min(desktop.height, originY + 13) - top;
+    loupeContext.clearRect(0, 0, 104, 104);
+    loupeContext.imageSmoothingEnabled = false;
+    loupeContext.drawImage(image, left, top, width, height, (left - originX) * 8, (top - originY) * 8, width * 8, height * 8);
+    element('loupe-position').textContent = x + ', ' + y;
+    loupe.hidden = false;
+    const offset = 20;
+    const position = (point: number, limit: number, size: number) =>
+      clamp(point + (point + offset + size <= limit ? offset : -size - offset), 4, limit - size - 4);
+    loupe.style.left = position(event.clientX, innerWidth, loupe.offsetWidth) + 'px';
+    loupe.style.top = position(event.clientY, innerHeight, loupe.offsetHeight) + 'px';
   }
 
   function render() {
@@ -107,7 +144,7 @@ export function mountOverlay(root: HTMLElement): () => void {
       context.beginPath();
       context.rect(selection.x, selection.y, selection.w, selection.h);
       context.clip();
-      for (const mark of marks) paint(context, mark);
+      if (gesture?.type !== 'new') for (const mark of marks) paint(context, mark);
       if (preview) paint(context, preview);
       context.restore();
     }
@@ -132,7 +169,7 @@ export function mountOverlay(root: HTMLElement): () => void {
   }
 
   surface.onpointerdown = event => {
-    if (!image || busy || event.button !== 0) return;
+    if (!image || busy || gesture || event.button !== 0) return;
     const start = point(event);
     const edge = (event.target as HTMLElement).dataset.edge;
     const inside = selection && start.x >= selection.x && start.y >= selection.y
@@ -144,11 +181,8 @@ export function mountOverlay(root: HTMLElement): () => void {
     } else if (inside && mode === 'select') {
       gesture = { type: 'move', start, initial: { ...selection } };
     } else if (!inside) {
-      gesture = { type: 'new', start };
+      gesture = { type: 'new', start, initial: selection };
       selection = { x: start.x, y: start.y, w: 0, h: 0 };
-      marks = [];
-      undone = [];
-      choose('select');
     } else {
       const color = element('color').value;
       const width = clamp(3 * desktop.width / innerWidth, 2, 12);
@@ -173,8 +207,10 @@ export function mountOverlay(root: HTMLElement): () => void {
       gesture = { type: 'mark', start };
       preview = mark;
     }
+    gesture.pointerId = event.pointerId;
     surface.setPointerCapture(event.pointerId);
     render();
+    showLoupe(event);
   };
 
   function updateGesture(event) {
@@ -192,13 +228,16 @@ export function mountOverlay(root: HTMLElement): () => void {
   }
 
   surface.onpointermove = event => {
-    if (!gesture) return;
-    updateGesture(event);
-    nextRender();
+    if (gesture?.pointerId === event.pointerId) {
+      updateGesture(event);
+      nextRender();
+    }
+    showLoupe(event);
   };
   surface.onpointerup = event => {
-    if (!gesture) return;
+    if (gesture?.pointerId !== event.pointerId) return;
     updateGesture(event);
+    const finished = gesture;
     gesture = null;
     if (preview) {
       const mark = preview;
@@ -207,16 +246,31 @@ export function mountOverlay(root: HTMLElement): () => void {
       const line = mark.type === 'pen' || mark.type === 'arrow';
       if (line ? Math.max(rect.w, rect.h) > 2 || mark.points.length > 2 : Math.min(rect.w, rect.h) > 2) addMark(mark);
     }
-    if (selection && (selection.w < 4 || selection.h < 4)) selection = null;
-    if (!selection) announce('拖动框选 · Esc 取消');
+    if (selection) selection = pixelBounds(selection);
+    if (finished.type === 'new' && selection) {
+      if (selection.w < 4 || selection.h < 4) selection = finished.initial;
+      else {
+        marks = [];
+        undone = [];
+        choose('select');
+      }
+    }
+    if (!selection) showStartHint();
+    showLoupe(event);
     render();
   };
-  surface.onpointercancel = () => {
-    if (gesture?.initial) selection = gesture.initial;
-    else if (gesture?.type === 'new') selection = null;
+  function cancelGesture(): void {
+    const active = gesture;
+    if (!active) return;
+    if (active.type !== 'mark') selection = active.initial;
     gesture = preview = null;
+    if (surface.hasPointerCapture(active.pointerId)) surface.releasePointerCapture(active.pointerId);
+    loupe.hidden = true;
+    if (!selection) showStartHint();
     render();
-  };
+  }
+  surface.onpointercancel = event => { if (gesture?.pointerId === event.pointerId) cancelGesture(); };
+  surface.onpointerleave = () => { loupe.hidden = true; };
   surface.ondblclick = () => { if (mode === 'select' && selection) element('copy').click(); };
 
   function undo(redo = false) {
@@ -229,20 +283,20 @@ export function mountOverlay(root: HTMLElement): () => void {
 
   async function png(rect = selection) {
     render();
-    const { x, y, w, h } = rect;
-    const pixelX = Math.round(x), pixelY = Math.round(y);
+    const { x, y, w, h } = pixelBounds(rect);
     const output = document.createElement('canvas');
-    output.width = Math.round(x + w) - pixelX;
-    output.height = Math.round(y + h) - pixelY;
-    output.getContext('2d').drawImage(desktop, pixelX, pixelY, output.width, output.height, 0, 0, output.width, output.height);
+    output.width = w;
+    output.height = h;
+    output.getContext('2d').drawImage(desktop, x, y, w, h, 0, 0, w, h);
     const blob = await new Promise<Blob | null>(resolve => output.toBlob(resolve, 'image/png'));
     if (!blob) throw new Error('无法编码截图');
     return new Uint8Array(await blob.arrayBuffer());
   }
 
   async function run(task) {
-    if (busy) return;
+    if (busy || gesture) return;
     busy = true;
+    loupe.hidden = true;
     try { await task(); }
     catch (error) { announce(String(error.message || error)); }
     finally { busy = false; if (image) updateOutline(); }
@@ -250,8 +304,10 @@ export function mountOverlay(root: HTMLElement): () => void {
 
   function clear() {
     image = selection = gesture = preview = null;
+    lastArea = null;
     marks = [];
     undone = [];
+    loupe.hidden = true;
     desktop.width = desktop.height = 1;
     updateOutline();
   }
@@ -261,18 +317,36 @@ export function mountOverlay(root: HTMLElement): () => void {
     clear();
   }
 
-  function output(command, shouldDismiss = true) {
+  function showStartHint(): void {
+    announce(lastArea ? '拖动框选 · L 上次选区 · Esc 取消' : '拖动框选 · Esc 取消');
+  }
+
+  function useLastArea(): void {
+    if (!image || selection || busy || gesture || !lastArea) return;
+    selection = { ...lastArea };
+    choose('select');
+    loupe.hidden = true;
+    announce('');
+    render();
+  }
+
+  function recordSelection(): void {
+    rememberArea(desktop.width, desktop.height, selection);
+  }
+
+  function output(command: string) {
     return () => run(async () => {
       if (!selection) return;
       const result = await invoke(command, await png());
-      if (!shouldDismiss && result === false) return;
+      if (command === 'save_capture' && result === false) return;
+      recordSelection();
       if (command === 'edit_capture_overlay') clear();
       else await dismiss();
     });
   }
 
   element('copy').onclick = output('copy_capture');
-  element('save').onclick = output('save_capture', false);
+  element('save').onclick = output('save_capture');
   element('edit').onclick = output('edit_capture_overlay');
   element('scroll').onclick = () => run(async () => {
     if (!selection) return;
@@ -287,11 +361,19 @@ export function mountOverlay(root: HTMLElement): () => void {
     const bytes = await png({ x: x * sx, y: y * sy, w: (right - x) * sx, h: (bottom - y) * sy });
     await invoke('set_capture_overlay_region', { region: { x, y, width: right - x, height: bottom - y } });
     await invoke('edit_capture_overlay', bytes);
+    recordSelection();
     clear();
   });
   element('pin').onclick = output('pin_capture');
   element('dismiss').onclick = () => run(dismiss);
+  element('cancel-start').onclick = () => run(dismiss);
+  element('last-area').onclick = useLastArea;
+  element('open-workbench').onclick = () => run(async () => {
+    await dismiss();
+    await invoke('open_capture');
+  });
   element('undo').onclick = () => undo();
+  element('redo').onclick = () => undo(true);
   for (const button of tools.querySelectorAll<HTMLButtonElement>('[data-tool]')) button.onclick = () => choose(button.dataset.tool);
   element('ocr').onclick = () => run(async () => {
     if (!selection) return;
@@ -306,16 +388,33 @@ export function mountOverlay(root: HTMLElement): () => void {
   element('copy-text').onclick = () => run(async () => {
     await invoke('copy_recognized_text', { text: element('recognition-value').value });
     element('recognition').close();
+    recordSelection();
     await dismiss();
   });
 
   document.addEventListener('keydown', event => {
     if (root.querySelector('dialog[open]') || event.target instanceof HTMLInputElement || busy) return;
     const key = event.key.toLowerCase();
-    if (key === 'escape') { event.preventDefault(); run(dismiss); return; }
+    if (key === 'escape') {
+      event.preventDefault();
+      if (gesture) cancelGesture();
+      else run(dismiss);
+      return;
+    }
+    if (gesture) return;
+    if (!selection && key === 'l' && !event.metaKey && !event.altKey && !event.ctrlKey) {
+      event.preventDefault();
+      useLastArea();
+      return;
+    }
     if (!selection) return;
     if (key === 'enter' && !(event.target as HTMLElement).closest('button')) { event.preventDefault(); element('copy').click(); return; }
     if (event.metaKey && key === 'z') { event.preventDefault(); undo(event.shiftKey); return; }
+    if (event.metaKey && (key === 'c' || key === 's')) {
+      event.preventDefault();
+      element(key === 'c' ? 'copy' : 'save').click();
+      return;
+    }
     if (event.metaKey || event.altKey || event.ctrlKey) return;
     if (toolKeys[key]) { event.preventDefault(); choose(toolKeys[key]); return; }
     const directions = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] };
@@ -345,16 +444,18 @@ export function mountOverlay(root: HTMLElement): () => void {
         image = next;
         desktop.width = image.naturalWidth;
         desktop.height = image.naturalHeight;
+        lastArea = readLastArea(desktop.width, desktop.height);
       } finally {
         URL.revokeObjectURL(url);
       }
       choose('select');
       render();
-      announce('拖动框选 · Esc 取消 · Enter 或双击复制');
+      showStartHint();
     } catch (error) {
       announce(String(error.message || error));
     } finally {
       loading = false;
+      updateOutline();
     }
   }
 

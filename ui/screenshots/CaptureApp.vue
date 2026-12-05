@@ -53,6 +53,7 @@ onBeforeUnmount(() => dispose?.());
         <label id="overlap-control" hidden>重叠像素
           <input id="overlap" type="number" min="0" step="1" placeholder="自动">
         </label>
+        <button id="apply-overlap" hidden>应用重叠</button>
         <button id="set-region" hidden>框选固定范围</button>
         <button id="next-frame" hidden>截取下一段</button>
         <button id="cancel-region" hidden>取消框选</button>
@@ -66,8 +67,8 @@ onBeforeUnmount(() => dispose?.());
         <p id="capture-status" role="status">选择一种截图方式</p>
         <button id="ocr" disabled>识别文字</button>
         <button id="pin" disabled>置顶贴图</button>
-        <button id="copy" disabled>复制图片</button>
-        <button id="save" class="primary" disabled>保存 PNG…</button>
+        <button id="copy" title="复制图片 ⌘C" disabled>复制图片</button>
+        <button id="save" title="保存 PNG ⌘S" class="primary" disabled>保存 PNG…</button>
       </footer>
       <dialog id="text-dialog">
         <form method="dialog">

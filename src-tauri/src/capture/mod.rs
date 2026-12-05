@@ -40,6 +40,7 @@ pub struct CaptureState {
     inbox: Mutex<Option<ImageResult>>,
     overlay: Mutex<Option<Vec<u8>>>,
     restore_editor: AtomicBool,
+    restore_workspace: AtomicBool,
     overlay_region: Mutex<Option<Region>>,
     scroll_seed: Mutex<Option<Region>>,
     pins: Mutex<HashMap<String, Vec<u8>>>,
@@ -185,12 +186,13 @@ fn read_capture_png(path: &std::path::Path) -> ImageResult {
 #[derive(Clone, Copy)]
 enum OverlayCapture {
     HideEditor,
+    HideWorkspace,
     PreserveScreen { delayed: bool },
 }
 
 fn snapshot_overlay(mode: OverlayCapture) -> ImageResult {
     let pause = match mode {
-        OverlayCapture::HideEditor => Duration::from_millis(250),
+        OverlayCapture::HideEditor | OverlayCapture::HideWorkspace => Duration::from_millis(250),
         OverlayCapture::PreserveScreen { delayed: true } => Duration::from_secs(3),
         OverlayCapture::PreserveScreen { delayed: false } => Duration::ZERO,
     };
@@ -276,11 +278,16 @@ fn send_to_editor(
 }
 
 #[tauri::command]
-pub async fn start_capture_overlay(app: AppHandle, delayed: bool) -> Result<(), String> {
-    let mode = if delayed {
-        OverlayCapture::PreserveScreen { delayed: true }
-    } else {
-        OverlayCapture::HideEditor
+pub async fn start_capture_overlay(
+    app: AppHandle,
+    window: WebviewWindow,
+    delayed: bool,
+) -> Result<(), String> {
+    let mode = match window.label() {
+        "capture" if !delayed => OverlayCapture::HideEditor,
+        "main" if !delayed => OverlayCapture::HideWorkspace,
+        "main" | "status" | "capture" => OverlayCapture::PreserveScreen { delayed },
+        _ => return Err("此窗口无法开始截图".into()),
     };
     select_on_screen(app, mode).await
 }
@@ -297,6 +304,12 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
     let _guard = CaptureGuard(&state.busy);
     let editor_window = editor(&app)?;
     let restore = editor_window.is_visible().unwrap_or(false);
+    let workspace = if matches!(mode, OverlayCapture::HideWorkspace) {
+        app.get_webview_window("main")
+            .filter(|workspace| workspace.is_visible().unwrap_or(false))
+    } else {
+        None
+    };
     let monitor = window
         .primary_monitor()
         .map_err(|error| error.to_string())?
@@ -307,9 +320,20 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
         }
         editor_window.hide().map_err(|error| error.to_string())
     };
-    let hide_first = matches!(mode, OverlayCapture::HideEditor);
+    let hide_first = matches!(
+        mode,
+        OverlayCapture::HideEditor | OverlayCapture::HideWorkspace
+    );
     if hide_first {
         hide_editor()?;
+        if let Some(workspace) = &workspace {
+            if let Err(error) = workspace.hide() {
+                if restore {
+                    let _ = open_capture(app.clone());
+                }
+                return Err(error.to_string());
+            }
+        }
     }
     let result = tauri::async_runtime::spawn_blocking(move || snapshot_overlay(mode))
         .await
@@ -327,6 +351,9 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
             .map_err(|error| error.to_string())?;
         *state.overlay.lock().map_err(|error| error.to_string())? = Some(bytes);
         state.restore_editor.store(restore, Ordering::Relaxed);
+        state
+            .restore_workspace
+            .store(workspace.is_some(), Ordering::Relaxed);
         let (send, receive) = tauri::async_runtime::channel(1);
         let app_window = window.clone();
         window
@@ -358,8 +385,13 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
             pending.take();
         }
         state.restore_editor.store(false, Ordering::Relaxed);
+        state.restore_workspace.store(false, Ordering::Relaxed);
         if restore {
             let _ = open_capture(app.clone());
+        }
+        if let Some(workspace) = &workspace {
+            let _ = workspace.show();
+            let _ = workspace.set_focus();
         }
     }
     result
@@ -383,6 +415,14 @@ pub fn take_capture_overlay(
 
 #[tauri::command]
 pub fn close_capture_overlay(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    dismiss_capture_overlay(&app, window, true)
+}
+
+fn dismiss_capture_overlay(
+    app: &AppHandle,
+    window: WebviewWindow,
+    restore_focus: bool,
+) -> Result<(), String> {
     if window.label() != "capture-overlay" {
         return Err("截图选区不可用".into());
     }
@@ -398,8 +438,18 @@ pub fn close_capture_overlay(app: AppHandle, window: WebviewWindow) -> Result<()
         .lock()
         .map_err(|error| error.to_string())?
         .take();
-    if state.restore_editor.swap(false, Ordering::Relaxed) {
-        open_capture(app)?;
+    let restore_editor = state.restore_editor.swap(false, Ordering::Relaxed);
+    let restore_workspace = state.restore_workspace.swap(false, Ordering::Relaxed);
+    if restore_focus && restore_editor {
+        open_capture(app.clone())?;
+    }
+    if restore_workspace {
+        if let Some(workspace) = app.get_webview_window("main") {
+            workspace.show().map_err(|error| error.to_string())?;
+            if restore_focus {
+                workspace.set_focus().map_err(|error| error.to_string())?;
+            }
+        }
     }
     Ok(())
 }
@@ -417,7 +467,7 @@ pub fn edit_capture_overlay(
         .lock()
         .map_err(|error| error.to_string())?
         .take();
-    close_capture_overlay(app.clone(), window)?;
+    dismiss_capture_overlay(&app, window, false)?;
     send_to_editor(&app, Ok(bytes), region)
 }
 

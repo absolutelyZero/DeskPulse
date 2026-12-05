@@ -25,6 +25,18 @@ body.overlay {
   font-size: 12px; font-variant-numeric: tabular-nums;
 }
 #hint { top: 22px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 30px); }
+#start-actions {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px;
+  padding: 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--overlay-bar);
+}
+#start-actions button { padding: 5px 8px; font-size: 12px; }
+#loupe {
+  position: fixed; z-index: 1; pointer-events: none; padding: 4px; border: 1px solid var(--line);
+  border-radius: 8px; color: var(--text); background: var(--overlay-label); text-align: center; font: 11px monospace;
+}
+.loupe-sample { position: relative; line-height: 0; background: var(--canvas); }
+.loupe-sample::after { content: ''; position: absolute; inset: 48px; border: 1px solid var(--capture-guide); outline: 1px solid #222; }
+#loupe-position { display: block; padding-top: 3px; }
 #tools {
   position: fixed; display: flex; flex-wrap: wrap; gap: 5px; width: max-content; max-width: calc(100vw - 16px);
   padding: 5px; border: 1px solid var(--strong-line); border-radius: 9px;
