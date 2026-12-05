@@ -19,6 +19,10 @@ const operating = ref(false);
 const error = ref('');
 const actionError = ref('');
 const share = computed(() => snapshot.value?.sharing);
+const uploadHistory = computed(() => {
+  const active = new Set(share.value?.transfers.map(transfer => transfer.id));
+  return (snapshot.value?.uploadHistory || []).filter(transfer => !active.has(transfer.id));
+});
 const qr = computed(() => {
   if (!share.value?.url) return;
   const code = qrcode(0, 'M');
@@ -110,6 +114,7 @@ watch(() => props.active, (active, _, onCleanup) => {
         <p role="status">{{ status }}</p>
       </div>
       <button v-if="share" type="button" :disabled="operating" @click="run(() => controlShare({ action: 'close_share' }))">关闭互传</button>
+      <button v-else-if="snapshot?.service === 'not_connected'" type="button" :disabled="operating" @click="run(startHubService)">读取上传记录</button>
       <button v-else-if="snapshot?.service === 'idle'" type="button" :disabled="operating" @click="run(stopHubService)">停止后台服务</button>
     </header>
     <p v-if="actionError" class="transfer-error" role="alert">{{ actionError }}</p>
@@ -181,6 +186,20 @@ watch(() => props.active, (active, _, onCleanup) => {
         </ul>
       </section>
     </template>
+    <section v-if="uploadHistory.length" class="transfer-card jobs-card" aria-labelledby="upload-history-title">
+      <h2 id="upload-history-title">上传记录</h2>
+      <ul>
+        <li v-for="transfer in uploadHistory" :key="transfer.id">
+          <div class="transfer-name">
+            <strong :title="transfer.name">{{ transfer.name }}</strong>
+            <small>{{ size(transfer.transferredBytes) }} / {{ size(transfer.totalBytes) }}</small>
+          </div>
+          <span>{{ transfer.status === 'waiting' || transfer.status === 'running' ? '可续传' : transferStatus(transfer) }}</span>
+          <button v-if="transfer.status === 'waiting' || transfer.status === 'running'" type="button" :disabled="operating"
+            @click="run(() => controlShare({ action: 'cancel_transfer', transferId: transfer.id }))">取消续传</button>
+        </li>
+      </ul>
+    </section>
   </section>
 </template>
 

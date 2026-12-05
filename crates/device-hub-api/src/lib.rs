@@ -85,7 +85,7 @@ pub async fn serve(runtime: &Path) -> io::Result<()> {
         Err(fs::TryLockError::Error(error)) => return Err(error),
     }
     let mut listener = local::Listener::bind(&runtime)?;
-    let mut sharing = Sharing::default();
+    let mut sharing = Sharing::new(&runtime).map_err(|error| io::Error::other(error.message()))?;
     loop {
         let mut stream = match listener.accept().await {
             Ok(stream) => stream,
@@ -149,7 +149,10 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(!respond(&mut server, &mut Sharing::default()).await.unwrap());
+            let runtime = tempfile::tempdir().unwrap();
+            let mut sharing =
+                Sharing::new(runtime.path()).unwrap_or_else(|error| panic!("{}", error.message()));
+            assert!(!respond(&mut server, &mut sharing).await.unwrap());
             assert_eq!(
                 read_message::<Reply>(&mut client).await.unwrap(),
                 Reply::Incompatible {

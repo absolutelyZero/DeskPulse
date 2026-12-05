@@ -1,4 +1,6 @@
 mod http;
+mod storage;
+use storage::{Record, Store};
 
 use axum::{
     http::StatusCode,
@@ -7,23 +9,17 @@ use axum::{
 use device_hub_protocol::{
     Action, Device, Direction, HubSnapshot, ServiceState, ShareSnapshot, Transfer, TransferStatus,
 };
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt::Write,
     fs::{self, Metadata},
     io,
     net::{Ipv4Addr, SocketAddrV4},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, LockResult, Mutex},
     time::{Duration, Instant},
 };
-use tempfile::{Builder, NamedTempFile};
-use tokio::{
-    net::TcpListener,
-    sync::{oneshot, Mutex as AsyncMutex},
-    task::JoinHandle,
-};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
 const PAIR_TIMEOUT: Duration = Duration::from_secs(300);
 const SESSION_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -35,6 +31,7 @@ const CHUNK: usize = 4 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, TransferError>;
 
+#[derive(Debug)]
 pub(crate) struct TransferError(StatusCode, &'static str);
 
 impl TransferError {
@@ -105,13 +102,12 @@ struct Session {
     deadline: Instant,
 }
 
-struct Upload {
-    temp: Option<NamedTempFile>,
-    hasher: Sha256,
+fn valid_key(value: &str) -> bool {
+    value.len() == 48 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 enum FileData {
-    Upload(Arc<AsyncMutex<Upload>>),
+    Upload,
     Download {
         path: PathBuf,
         fingerprint: Fingerprint,
@@ -157,7 +153,7 @@ struct State {
 struct Share {
     address: SocketAddrV4,
     receive_directory: PathBuf,
-    pending: tempfile::TempDir,
+    store: Arc<Store>,
     state: Mutex<State>,
     transfers: Arc<tokio::sync::Semaphore>,
 }
@@ -202,12 +198,18 @@ struct Running {
     server: JoinHandle<io::Result<()>>,
 }
 
-#[derive(Default)]
 pub(crate) struct Sharing {
     running: Option<Running>,
+    store: Arc<Store>,
 }
 
 impl Sharing {
+    pub(crate) fn new(runtime: &Path) -> Result<Self> {
+        Ok(Self {
+            running: None,
+            store: Arc::new(Store::open(runtime)?),
+        })
+    }
     pub(crate) async fn apply(&mut self, action: Action) -> Result<HubSnapshot> {
         match action {
             Action::OpenShare {
@@ -226,6 +228,7 @@ impl Sharing {
             }
             Action::CloseShare => self.close(),
             Action::Snapshot => {}
+            Action::CancelTransfer { transfer_id } => self.cancel(&transfer_id)?,
             other => self.apply_to_share(other).await?,
         }
         self.snapshot()
@@ -245,6 +248,7 @@ impl Sharing {
             .as_ref()
             .map(|running| running.share.snapshot())
             .transpose()?;
+        snapshot.upload_history = self.store.recent()?;
         Ok(snapshot)
     }
 
@@ -267,13 +271,12 @@ impl Sharing {
         if !receive_directory.is_absolute() {
             return Err(invalid("接收位置无效"));
         }
-        let (receive_directory, pending) = tokio::task::spawn_blocking(move || {
+        let store = self.store.clone();
+        let receive_directory = tokio::task::spawn_blocking(move || {
             fs::create_dir_all(&receive_directory)?;
             let directory = fs::canonicalize(receive_directory)?;
-            let pending = Builder::new()
-                .prefix(".deskpulse-")
-                .tempdir_in(&directory)?;
-            Ok::<_, io::Error>((directory, pending))
+            store.recover_publications()?;
+            Ok::<_, TransferError>(directory)
         })
         .await
         .map_err(io::Error::other)??;
@@ -283,7 +286,7 @@ impl Sharing {
         let share = Arc::new(Share {
             address: SocketAddrV4::new(address, listener.local_addr()?.port()),
             receive_directory,
-            pending,
+            store: self.store.clone(),
             state: Mutex::new(State {
                 open: true,
                 page_opened: false,
@@ -367,10 +370,42 @@ impl Sharing {
                 state.make_room(offers.len())?;
                 state.tasks.extend(offers);
             }
-            Action::CancelTransfer { transfer_id } => {
-                cancel(share, &transfer_id).await?;
-            }
             _ => return Err(invalid("无效操作")),
+        }
+        Ok(())
+    }
+
+    fn cancel(&self, id: &str) -> Result<()> {
+        let share = self.running.as_ref().map(|running| &running.share);
+        if let Some(share) = share {
+            let mut state = locked(share.state.lock())?;
+            if let Some(task) = state.tasks.iter_mut().find(|task| task.transfer.id == id) {
+                if matches!(task.data, FileData::Download { .. }) {
+                    if task.transfer.status != TransferStatus::Complete {
+                        task.transfer.status = TransferStatus::Cancelled;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        let record = self.store.get(id)?;
+        if matches!(
+            record.transfer.status,
+            TransferStatus::Waiting | TransferStatus::Running
+        ) && !record.is_publishing()
+        {
+            let lock = self.store.job_lock(id)?;
+            self.store.cancel(&record)?;
+            if let Some(share) = share {
+                let mut state = locked(share.state.lock())?;
+                if let Some(task) = state.tasks.iter_mut().find(|task| task.transfer.id == id) {
+                    task.transfer.status = TransferStatus::Cancelled;
+                }
+            }
+            tokio::spawn(async move {
+                let _guard = lock.lock().await;
+                let _ = tokio::task::spawn_blocking(move || record.remove_stage()).await;
+            });
         }
         Ok(())
     }
@@ -383,6 +418,34 @@ impl Drop for Sharing {
 }
 
 impl State {
+    fn reserve_upload(&self, bytes: u64, exclude_id: Option<&str>) -> Result<()> {
+        let active: u64 = self
+            .tasks
+            .iter()
+            .filter(|task| {
+                matches!(task.data, FileData::Upload)
+                    && Some(task.transfer.id.as_str()) != exclude_id
+                    && matches!(
+                        task.transfer.status,
+                        TransferStatus::Waiting | TransferStatus::Running
+                    )
+            })
+            .map(|task| task.transfer.total_bytes)
+            .sum();
+        if self
+            .committed_bytes
+            .saturating_add(active)
+            .saturating_add(bytes)
+            > MAX_UPLOAD_ALLOCATION
+        {
+            return Err(TransferError(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "超过本次共享的接收配额",
+            ));
+        }
+        Ok(())
+    }
+
     fn revoke(&mut self, device_id: &str) {
         self.sessions
             .retain(|_, session| session.device.id != device_id);
@@ -407,31 +470,6 @@ impl State {
         }
         Ok(())
     }
-}
-
-async fn cancel(share: &Share, id: &str) -> Result<()> {
-    let upload = {
-        let mut state = locked(share.state.lock())?;
-        let task = state
-            .tasks
-            .iter_mut()
-            .find(|task| task.transfer.id == id)
-            .ok_or_else(missing)?;
-        if task.transfer.status == TransferStatus::Complete {
-            return Ok(());
-        }
-        task.transfer.status = TransferStatus::Cancelled;
-        match &task.data {
-            FileData::Upload(upload) => Some(upload.clone()),
-            _ => None,
-        }
-    };
-    if let Some(upload) = upload {
-        tokio::spawn(async move {
-            upload.lock().await.temp.take();
-        });
-    }
-    Ok(())
 }
 
 fn offer(path: PathBuf, device_id: &str) -> Result<Task> {

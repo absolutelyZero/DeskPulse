@@ -21,3 +21,10 @@ ul { padding: 0; margin: 0; list-style: none; }
 li { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding: 8px 0; }
 li span { overflow-wrap: anywhere; }
 li a { flex-shrink: 0; }
+
+details { margin-top: 12px; }
+summary { color: var(--accent); cursor: pointer; }
+details form { margin-top: 10px; }
+details label, #resume-ticket label { display: block; color: var(--muted); font-size: 13px; }
+#resume-ticket input { width: 100%; margin-block: 5px; }
+#resume-ticket p { font-size: 13px; }

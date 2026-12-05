@@ -7,6 +7,7 @@ let sending = false;
 let queue = [];
 let offset = 0;
 let uploadId;
+let resumeCode;
 let previousOffers = '';
 
 async function api(path, options = {}) {
@@ -90,10 +91,39 @@ element('files').addEventListener('change', event => {
   if (sending) return;
   queue = [...event.currentTarget.files];
   uploadId = undefined;
+  resumeCode = undefined;
   offset = 0;
   void sendQueue();
 });
 element('retry').addEventListener('click', () => { void sendQueue(); });
+
+element('current-resume-code').addEventListener('focus', event => event.currentTarget.select());
+element('resume-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const file = element('resume-file').files[0];
+  const code = element('saved-resume-code').value.trim();
+  if (sending || !file || !code) return;
+  queue = [file];
+  uploadId = undefined;
+  resumeCode = code;
+  offset = 0;
+  void sendQueue();
+});
+
+async function fileSignature(file) {
+  const sampleSize = 1024;
+  const offsets = [0, Math.max(0, Math.floor((file.size - sampleSize) / 2)), Math.max(0, file.size - sampleSize)];
+  const samples = await Promise.all(offsets.map(async offset => {
+    const bytes = new Uint8Array(await file.slice(offset, offset + sampleSize).arrayBuffer());
+    return btoa(String.fromCharCode(...bytes));
+  }));
+  return [file.size, ...samples].join(':');
+}
+
+function showResumeCode(code) {
+  element('current-resume-code').value = code;
+  element('resume-ticket').hidden = !code;
+}
 
 async function sendQueue() {
   if (sending || !connected || !queue.length) return;
@@ -102,6 +132,8 @@ async function sendQueue() {
   element('retry').hidden = true;
   const status = element('upload-status');
   const bar = element('upload-progress');
+  element('resume-file').disabled = true;
+  element('resume-submit').disabled = true;
   bar.hidden = false;
   try {
     while (queue.length) {
@@ -110,12 +142,21 @@ async function sendQueue() {
       bar.max = Math.max(1, file.size);
       bar.value = offset;
       if (!uploadId) {
-        const initial = await api('/api/uploads', {
+        const signature = await fileSignature(file);
+        const result = await api(resumeCode ? '/api/uploads/resume' : '/api/uploads', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: file.name, size: file.size }),
+          body: JSON.stringify(resumeCode
+            ? { resumeCode, signature }
+            : { name: file.name, size: file.size, signature }),
         });
-        uploadId = (await initial.json()).id;
+        if (!result.ok) throw new Error(await result.text());
+        const transfer = await result.json();
+        uploadId = transfer.id;
+        offset = transfer.transferredBytes;
+        resumeCode = transfer.resumeCode || resumeCode;
+        showResumeCode(resumeCode);
+        bar.value = offset;
       } else {
         const current = await api('/api/uploads/' + uploadId);
         offset = (await current.json()).transferredBytes;
@@ -133,16 +174,21 @@ async function sendQueue() {
       if (!finish.ok) throw new Error(await finish.text());
       queue.shift();
       uploadId = undefined;
+      resumeCode = undefined;
+      showResumeCode('');
       offset = 0;
     }
     status.textContent = '文件发送完成';
     bar.hidden = true;
+    element('resume-form').reset();
   } catch (error) {
     status.textContent = error.message + '。保留当前页面可继续上次发送。';
     element('retry').hidden = false;
     if (error.status === 404) { uploadId = undefined; offset = 0; }
   } finally {
     element('files').disabled = false;
+    element('resume-file').disabled = false;
+    element('resume-submit').disabled = false;
     sending = false;
   }
 }

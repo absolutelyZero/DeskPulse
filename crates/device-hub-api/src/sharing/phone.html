@@ -22,6 +22,11 @@
           <button>申请配对</button>
         </form>
       </section>
+      <section id="resume-ticket" hidden>
+        <label for="current-resume-code">续传码</label>
+        <input id="current-resume-code" readonly spellcheck="false">
+        <p>复制这串码。重新扫码配对后，用它和原文件恢复上传。</p>
+      </section>
       <div id="connected" hidden>
         <section>
           <h2>发送到电脑</h2>
@@ -30,6 +35,16 @@
           <p id="upload-status" role="status"></p>
           <progress id="upload-progress" hidden></progress>
           <button id="retry" type="button" hidden>继续发送</button>
+          <details>
+            <summary>恢复之前的上传</summary>
+            <form id="resume-form">
+              <label for="saved-resume-code">续传码</label>
+              <input id="saved-resume-code" autocomplete="off" spellcheck="false" required>
+              <label for="resume-file">原文件</label>
+              <input id="resume-file" type="file" required>
+              <button id="resume-submit">恢复上传</button>
+            </form>
+          </details>
         </section>
         <section>
           <h2>从电脑接收</h2>

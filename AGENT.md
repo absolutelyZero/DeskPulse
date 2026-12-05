@@ -60,7 +60,7 @@ cargo test --locked -p device-hub-domain -p device-hub-protocol -p device-hub-co
 cargo run --locked -p device-hub-daemon -- --check
 ```
 
-当前支持共享会话内按偏移续传，Daemon 重启后需重新配对和发送。正式分发的 HTTPS 信任方案、持久化任务历史和跨重启续传待实现。
+手机上传记录保存在 Daemon 运行目录的 `uploads.sqlite3` 中，分片写入接收目录下的 `.deskpulse-incoming`。后台先把分片写盘，再在同一个数据库事务中保存分片哈希和已确认偏移。最终交付前校验已记录的分片，通过无覆盖提交处理重名文件。Daemon 重启后，手机需要重新配对，提供续传码并重选原文件。续传要求接收目录与原任务一致。电脑分享给手机的文件授权限于当前会话。正式分发的 HTTPS 信任方案待实现。
 
 Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备同架构的 sidecar。根 `Cargo.lock` 供整个 Cargo Workspace 共用。`.cargo/config.toml` 将构建产物保留在 `src-tauri/target/`。
 

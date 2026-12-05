@@ -11,6 +11,7 @@ use axum::{
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
@@ -40,6 +41,7 @@ pub(super) fn router(share: Arc<Share>) -> Router {
         .route("/api/pair", post(pair))
         .route("/api/session", get(session))
         .route("/api/uploads", post(create_upload))
+        .route("/api/uploads/resume", post(resume_upload))
         .route("/api/uploads/{id}", get(upload_status))
         .route("/api/uploads/{id}/chunk", put(upload_chunk))
         .route("/api/uploads/{id}/complete", post(finish_upload))
@@ -236,46 +238,51 @@ async fn session(
 struct UploadRequest {
     name: String,
     size: u64,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResumeRequest {
+    resume_code: String,
+    signature: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadTicket {
+    #[serde(flatten)]
+    transfer: Transfer,
+    resume_code: String,
+}
+
+fn hash_signature(value: &str) -> Result<Vec<u8>> {
+    if value.is_empty()
+        || value.len() > 4200
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b':'))
+    {
+        return Err(invalid("上传文件标识无效"));
+    }
+    Ok(Sha256::digest(value.as_bytes()).to_vec())
 }
 
 async fn create_upload(
     Extract(share): Extract<Arc<Share>>,
     headers: HeaderMap,
     Json(form): Json<UploadRequest>,
-) -> Result<Json<Transfer>> {
+) -> Result<Json<UploadTicket>> {
     if form.size > MAX_FILE {
         return Err(invalid("单个文件不能超过 10 GiB"));
     }
     let name = safe_name(&form.name)?;
+    let signature_hash = hash_signature(&form.signature)?;
     let mut state = locked(share.state.lock())?;
     let device_id = approved(&state, &headers)?;
-    let allocation: u64 = state
-        .tasks
-        .iter()
-        .filter(|task| {
-            task.transfer.direction == Direction::Upload
-                && matches!(
-                    task.transfer.status,
-                    TransferStatus::Waiting | TransferStatus::Running
-                )
-        })
-        .map(|task| task.transfer.total_bytes)
-        .sum();
-    if state
-        .committed_bytes
-        .saturating_add(allocation)
-        .saturating_add(form.size)
-        > MAX_UPLOAD_ALLOCATION
-    {
-        return Err(TransferError(
-            StatusCode::INSUFFICIENT_STORAGE,
-            "超过本次共享的接收配额",
-        ));
-    }
+    state.reserve_upload(form.size, None)?;
     state.make_room(1)?;
-    let temp = Builder::new()
-        .suffix(".part")
-        .tempfile_in(share.pending.path())?;
+    let secret = random_id()?;
     let transfer = Transfer {
         id: random_id()?,
         name,
@@ -284,13 +291,98 @@ async fn create_upload(
         direction: Direction::Upload,
         status: TransferStatus::Waiting,
     };
+    share.store.create(&Record::new(
+        transfer.clone(),
+        share.receive_directory.clone(),
+        Sha256::digest(secret.as_bytes()).to_vec(),
+        signature_hash,
+    ))?;
     state.tasks.push_back(Task {
         device_id,
         transfer: transfer.clone(),
-        data: FileData::Upload(Arc::new(AsyncMutex::new(Upload {
-            temp: Some(temp),
-            hasher: Sha256::new(),
-        }))),
+        data: FileData::Upload,
+    });
+    let resume_code = format!("{}.{secret}", transfer.id);
+    Ok(Json(UploadTicket {
+        transfer,
+        resume_code,
+    }))
+}
+
+async fn resume_upload(
+    Extract(share): Extract<Arc<Share>>,
+    headers: HeaderMap,
+    Json(form): Json<ResumeRequest>,
+) -> Result<Json<Transfer>> {
+    {
+        let state = locked(share.state.lock())?;
+        approved(&state, &headers)?;
+    }
+    let (id, secret) = form
+        .resume_code
+        .trim()
+        .split_once('.')
+        .ok_or_else(|| invalid("续传码格式不正确"))?;
+    if !valid_key(id) || !valid_key(secret) {
+        return Err(invalid("续传码格式不正确"));
+    }
+    let signature = hash_signature(&form.signature)?;
+    let lock = share.store.job_lock(id)?;
+    let _guard = lock.lock().await;
+    let record = share.store.get(id)?;
+    let provided = Sha256::digest(secret.as_bytes());
+    let same_secret = provided.len() == record.secret_hash.len()
+        && provided
+            .iter()
+            .zip(&record.secret_hash)
+            .fold(0, |diff, (a, b)| diff | (a ^ b))
+            == 0;
+    if !same_secret {
+        return Err(missing());
+    }
+    if record.signature_hash != signature {
+        return Err(invalid("请重新选择原来的文件"));
+    }
+    if record.directory != share.receive_directory {
+        return Err(invalid("请开启原来的接收目录后再续传"));
+    }
+    if !matches!(
+        record.transfer.status,
+        TransferStatus::Waiting | TransferStatus::Running
+    ) || record.is_publishing()
+    {
+        return Err(invalid("这个任务已结束或正在提交"));
+    }
+    let mut state = locked(share.state.lock())?;
+    let device_id = approved(&state, &headers)?;
+    let other_device = state
+        .tasks
+        .iter()
+        .find(|task| task.transfer.id == id)
+        .map(|task| task.device_id.as_str());
+    if other_device.is_some_and(|other| {
+        other != device_id
+            && state
+                .sessions
+                .values()
+                .any(|session| session.device.id == other && session.deadline > Instant::now())
+    }) {
+        return Err(TransferError(
+            StatusCode::CONFLICT,
+            "该任务仍在另一台设备上，请先在电脑断开旧设备",
+        ));
+    }
+    state.reserve_upload(record.transfer.total_bytes, Some(id))?;
+    record.open_pending()?;
+    if other_device.is_none() {
+        state.make_room(1)?;
+    }
+    state.tasks.retain(|task| task.transfer.id != id);
+    let transfer = record.transfer;
+    state.tasks.push_back(Task {
+        device_id,
+        transfer: transfer.clone(),
+        data: FileData::Upload,
     });
     Ok(Json(transfer))
 }
@@ -303,22 +395,15 @@ fn upload_entry<'a>(state: &'a mut State, headers: &HeaderMap, id: &str) -> Resu
         .find(|task| {
             task.transfer.id == id
                 && task.device_id == device
-                && task.transfer.direction == Direction::Upload
-                && matches!(
-                    task.transfer.status,
-                    TransferStatus::Waiting | TransferStatus::Running
-                )
+                && matches!(task.data, FileData::Upload)
+                && task.transfer.status != TransferStatus::Cancelled
         })
         .ok_or_else(missing)
 }
 
-fn upload_state(share: &Share, headers: &HeaderMap, id: &str) -> Result<Arc<AsyncMutex<Upload>>> {
+fn authorized_upload(share: &Share, headers: &HeaderMap, id: &str) -> Result<Transfer> {
     let mut state = locked(share.state.lock())?;
-    let task = upload_entry(&mut state, headers, id)?;
-    match &task.data {
-        FileData::Upload(upload) => Ok(upload.clone()),
-        _ => Err(missing()),
-    }
+    Ok(upload_entry(&mut state, headers, id)?.transfer.clone())
 }
 
 async fn upload_status(
@@ -326,10 +411,7 @@ async fn upload_status(
     RoutePath(id): RoutePath<String>,
     headers: HeaderMap,
 ) -> Result<Json<Transfer>> {
-    let mut state = locked(share.state.lock())?;
-    Ok(Json(
-        upload_entry(&mut state, &headers, &id)?.transfer.clone(),
-    ))
+    Ok(Json(authorized_upload(&share, &headers, &id)?))
 }
 
 async fn upload_chunk(
@@ -338,7 +420,7 @@ async fn upload_chunk(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    let inflight = upload_state(&share, &headers, &id)?;
+    authorized_upload(&share, &headers, &id)?;
     let offset = headers
         .get("upload-offset")
         .and_then(|header| header.to_str().ok())
@@ -349,26 +431,33 @@ async fn upload_chunk(
         .await
         .map_err(|_| TransferError(StatusCode::REQUEST_TIMEOUT, "提交分片超时"))?
         .map_err(|_| TransferError(StatusCode::PAYLOAD_TOO_LARGE, "分片超过 4 MiB"))?;
-    let mut upload = inflight.lock().await;
-    {
-        let mut state = locked(share.state.lock())?;
-        let transfer = &upload_entry(&mut state, &headers, &id)?.transfer;
-        if offset != transfer.transferred_bytes {
-            return Ok((StatusCode::CONFLICT, Json(transfer.clone())).into_response());
-        }
-        if bytes.is_empty() || offset.saturating_add(bytes.len() as u64) > transfer.total_bytes {
-            return Err(invalid("分片超出文件声明长度"));
-        }
+    let lock = share.store.job_lock(&id)?;
+    let _guard = lock.lock().await;
+    let transfer = authorized_upload(&share, &headers, &id)?;
+    if offset != transfer.transferred_bytes {
+        return Ok((StatusCode::CONFLICT, Json(transfer)).into_response());
     }
-    let mut file = tokio::fs::File::from_std(upload.temp.as_ref().ok_or_else(missing)?.reopen()?);
-    // A failed earlier write may have left an unacknowledged tail.
+    let expected_size = transfer
+        .total_bytes
+        .saturating_sub(offset)
+        .min(CHUNK as u64);
+    if expected_size == 0 || bytes.len() as u64 != expected_size {
+        return Err(invalid("分片长度与当前偏移不符"));
+    }
+    let record = share.store.get(&id)?;
+    if record.is_publishing() {
+        return Err(invalid("文件正在提交"));
+    }
+    let mut file = tokio::fs::File::from_std(record.open_pending()?);
+    // Discard bytes that were written but never acknowledged in SQLite.
     file.set_len(offset).await?;
     file.seek(io::SeekFrom::Start(offset)).await?;
     file.write_all(&bytes).await?;
     file.flush().await?;
+    file.sync_data().await?;
     let mut state = locked(share.state.lock())?;
     let transfer = &mut upload_entry(&mut state, &headers, &id)?.transfer;
-    upload.hasher.update(&bytes);
+    share.store.commit_chunk(&id, offset, &bytes)?;
     transfer.transferred_bytes += bytes.len() as u64;
     transfer.status = TransferStatus::Running;
     Ok(Json(transfer.clone()).into_response())
@@ -379,69 +468,52 @@ async fn finish_upload(
     RoutePath(id): RoutePath<String>,
     headers: HeaderMap,
 ) -> Result<Json<Transfer>> {
-    let inflight = upload_state(&share, &headers, &id)?;
-    let mut upload = inflight.lock().await;
-    {
-        let mut state = locked(share.state.lock())?;
-        let transfer = &upload_entry(&mut state, &headers, &id)?.transfer;
-        if transfer.status == TransferStatus::Complete {
-            return Ok(Json(transfer.clone()));
-        }
-        if transfer.transferred_bytes != transfer.total_bytes {
-            return Err(TransferError(StatusCode::CONFLICT, "还有分片未上传"));
-        }
+    authorized_upload(&share, &headers, &id)?;
+    let _permit = share.transfers.try_acquire().map_err(|_| limit())?;
+    let lock = share.store.job_lock(&id)?;
+    let _guard = lock.lock().await;
+    let transfer = authorized_upload(&share, &headers, &id)?;
+    if transfer.status == TransferStatus::Complete {
+        return Ok(Json(transfer));
     }
-    let temp = upload.temp.as_ref().ok_or_else(missing)?;
-    let expected = upload.hasher.clone().finalize();
-    let mut file = tokio::fs::File::from_std(temp.reopen()?);
-    let mut observed = Sha256::new();
-    let mut buffer = vec![0; 128 * 1024];
-    loop {
-        let read = file.read(&mut buffer).await?;
-        if read == 0 {
-            break;
+    if transfer.transferred_bytes != transfer.total_bytes {
+        return Err(TransferError(StatusCode::CONFLICT, "还有分片未上传"));
+    }
+    let record = share.store.get(&id)?;
+    if record.is_publishing() {
+        return Err(invalid("文件正在提交"));
+    }
+    let mut file = tokio::fs::File::from_std(record.open_pending()?);
+    if file.metadata().await?.len() != transfer.total_bytes {
+        return Err(invalid("接收文件长度校验失败"));
+    }
+    let mut buffer = Vec::new();
+    let mut checked = 0;
+    for chunk in share.store.chunks(&id)? {
+        if chunk.length == 0 || chunk.length > CHUNK {
+            return Err(invalid("分片记录无效"));
         }
-        observed.update(&buffer[..read]);
-        let mut state = locked(share.state.lock())?;
-        upload_entry(&mut state, &headers, &id)?;
+        buffer.resize(chunk.length, 0);
+        file.read_exact(&mut buffer).await?;
+        if Sha256::digest(&buffer).as_slice() != chunk.digest {
+            return Err(TransferError(
+                StatusCode::CONFLICT,
+                "接收文件校验失败，请重新发送",
+            ));
+        }
+        checked += chunk.length as u64;
+        authorized_upload(&share, &headers, &id)?;
     }
-    if expected != observed.finalize() {
-        return Err(TransferError(
-            StatusCode::CONFLICT,
-            "接收文件校验失败，请重新发送",
-        ));
+    if checked != transfer.total_bytes {
+        return Err(invalid("接收文件分片记录不完整"));
     }
-    file.sync_all().await?;
     drop(file);
     let mut state = locked(share.state.lock())?;
-    let transfer = &mut upload_entry(&mut state, &headers, &id)?.transfer;
-    let mut temp = upload.temp.take().ok_or_else(missing)?;
-    for index in 0..1000 {
-        let filename = if index == 0 {
-            transfer.name.clone()
-        } else {
-            format!("{index}-{}", transfer.name)
-        };
-        match temp.persist_noclobber(share.receive_directory.join(&filename)) {
-            Ok(_) => {
-                transfer.name = filename;
-                transfer.status = TransferStatus::Complete;
-                let transfer = transfer.clone();
-                state.committed_bytes += transfer.total_bytes;
-                return Ok(Json(transfer));
-            }
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => temp = error.file,
-            Err(error) => {
-                upload.temp = Some(error.file);
-                return Err(error.error.into());
-            }
-        }
-    }
-    upload.temp = Some(temp);
-    Err(TransferError(
-        StatusCode::CONFLICT,
-        "找不到可用的同名文件编号",
-    ))
+    let task = upload_entry(&mut state, &headers, &id)?;
+    let published = share.store.publish(&record)?;
+    task.transfer = published.clone();
+    state.committed_bytes += published.total_bytes;
+    Ok(Json(published))
 }
 
 fn range(header: Option<&HeaderValue>, size: u64) -> Option<(u64, u64)> {

@@ -12,6 +12,7 @@ export interface Transfer {
 export interface HubSnapshot {
   protocolVersion: number;
   service: 'not_connected' | 'idle' | 'upgrade_required';
+  uploadHistory?: Transfer[];
   sharing?: {
     origin: string;
     pageOpened: boolean;
@@ -35,7 +36,7 @@ export type ShareControl =
   | { action: 'cancel_transfer'; transferId: string };
 
 function verify(snapshot: HubSnapshot): HubSnapshot {
-  if (snapshot.protocolVersion !== 3) throw new Error('互传服务版本不兼容');
+  if (snapshot.protocolVersion !== 4) throw new Error('互传服务版本不兼容');
   return snapshot;
 }
 

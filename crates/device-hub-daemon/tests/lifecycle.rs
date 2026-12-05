@@ -31,14 +31,13 @@ impl Drop for Service {
 }
 
 async fn wait_for_service(runtime: &Path) {
-    let snapshot = HubSnapshot::new(ServiceState::Idle);
     for _ in 0..100 {
-        if request(runtime, Action::Snapshot).await.unwrap()
-            == Some(Reply::Snapshot {
-                snapshot: snapshot.clone(),
-            })
+        if let Some(Reply::Snapshot { snapshot }) =
+            request(runtime, Action::Snapshot).await.unwrap()
         {
-            return;
+            if snapshot.service == ServiceState::Idle {
+                return;
+            }
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -240,7 +239,14 @@ fn qr_pairing_and_two_way_file_transfer() {
         let cookie = pending.header("set-cookie").split(';').next().unwrap();
         let authenticated = [("Cookie", cookie)];
         let authenticated_json = [("Cookie", cookie), json[0]];
-        let incoming = br#"{"name":"from-phone.txt","size":10}"#;
+        let first = &vec![b'A'; 4 * 1024 * 1024];
+        let last = b"tail!";
+        let total = first.len() + last.len();
+        let incoming = serde_json::json!({
+            "name": "from-phone.txt", "size": total, "signature": "fixture:QTE="
+        })
+        .to_string();
+        let incoming = incoming.as_bytes();
         assert_eq!(
             http(
                 address,
@@ -289,21 +295,22 @@ fn qr_pairing_and_two_way_file_transfer() {
         let id = transfer["id"].as_str().unwrap();
         let chunk = format!("/api/uploads/{id}/chunk");
         let first_headers = [("Cookie", cookie), ("Upload-Offset", "0")];
-        let second_headers = [("Cookie", cookie), ("Upload-Offset", "5")];
+        let offset = first.len().to_string();
+        let second_headers = [("Cookie", cookie), ("Upload-Offset", offset.as_str())];
         assert_eq!(
-            http(address, "PUT", &chunk, &first_headers, b"phone")
+            http(address, "PUT", &chunk, &first_headers, first)
                 .await
                 .json()["transferredBytes"],
-            5
+            first.len()
         );
-        let retry = http(address, "PUT", &chunk, &first_headers, b"phone").await;
+        let retry = http(address, "PUT", &chunk, &first_headers, first).await;
         assert_eq!(retry.status, 409);
-        assert_eq!(retry.json()["transferredBytes"], 5);
+        assert_eq!(retry.json()["transferredBytes"], first.len());
         assert_eq!(
-            http(address, "PUT", &chunk, &second_headers, b" file")
+            http(address, "PUT", &chunk, &second_headers, last)
                 .await
                 .json()["transferredBytes"],
-            10
+            total
         );
         let complete = http(
             address,
@@ -320,7 +327,7 @@ fn qr_pairing_and_two_way_file_transfer() {
         );
         assert_eq!(
             fs::read(receiving.join("1-from-phone.txt")).unwrap(),
-            b"phone file"
+            [first.as_slice(), last].concat()
         );
 
         let offers = snapshot(
@@ -382,5 +389,183 @@ fn qr_pairing_and_two_way_file_transfer() {
             Some(Reply::Stopped)
         );
         assert!(service.0.wait().unwrap().success());
+    });
+}
+
+async fn paired_browser(runtime: &Path, receiving: &Path) -> (String, String) {
+    let sharing = snapshot(
+        runtime,
+        Action::OpenShare {
+            address: std::net::Ipv4Addr::LOCALHOST,
+            receive_directory: receiving.to_path_buf(),
+        },
+    )
+    .await
+    .sharing
+    .unwrap();
+    let url = sharing.url.unwrap();
+    let (address, code) = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once("/#")
+        .unwrap();
+    let payload = serde_json::json!({ "code": code, "name": "test phone" }).to_string();
+    let pair = http(
+        address,
+        "POST",
+        "/api/pair",
+        &[("Content-Type", "application/json")],
+        payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(pair.status, 202);
+    let cookie = pair
+        .header("set-cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let pending = snapshot(runtime, Action::Snapshot)
+        .await
+        .sharing
+        .unwrap()
+        .devices
+        .pop()
+        .unwrap();
+    snapshot(
+        runtime,
+        Action::DecidePairing {
+            device_id: pending.id,
+            allow: true,
+        },
+    )
+    .await;
+    (address.to_owned(), cookie)
+}
+
+#[test]
+fn interrupted_upload_recovers_after_daemon_restart() {
+    use std::{fs, io::Write};
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = temp.path().join("hub");
+    let receiving = temp.path().join("receiving");
+    const CHUNK: usize = 4 * 1024 * 1024;
+    let first = vec![b'Z'; CHUNK];
+    let last = b"finish";
+    let signature = "source:Wg==";
+    let upload = serde_json::json!({
+        "name": "resume.bin", "size": CHUNK + last.len(), "signature": signature
+    })
+    .to_string();
+
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    executor.block_on(async {
+        let mut service = Service::spawn(&runtime);
+        wait_for_service(&runtime).await;
+        let (address, old_cookie) = paired_browser(&runtime, &receiving).await;
+        let json = ("Content-Type", "application/json");
+        let created = http(
+            &address,
+            "POST",
+            "/api/uploads",
+            &[("Cookie", &old_cookie), json],
+            upload.as_bytes(),
+        )
+        .await;
+        assert_eq!(created.status, 200);
+        let ticket = created.json();
+        let resume_code = ticket["resumeCode"].as_str().unwrap();
+        let id = ticket["id"].as_str().unwrap();
+        let chunk_path = format!("/api/uploads/{id}/chunk");
+        let upload_headers = [("Cookie", old_cookie.as_str()), ("Upload-Offset", "0")];
+        let accepted = http(&address, "PUT", &chunk_path, &upload_headers, &first).await;
+        assert_eq!(accepted.json()["transferredBytes"], CHUNK);
+        service.0.kill().unwrap();
+        service.0.wait().unwrap();
+
+        let pending = receiving
+            .join(".deskpulse-incoming")
+            .join(format!("{id}.part"));
+        assert_eq!(fs::metadata(&pending).unwrap().len(), CHUNK as u64);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&pending)
+            .unwrap()
+            .write_all(b"uncommitted")
+            .unwrap();
+
+        let mut restarted = Service::spawn(&runtime);
+        wait_for_service(&runtime).await;
+        let running = snapshot(&runtime, Action::Snapshot).await;
+        assert_eq!(running.upload_history[0].transferred_bytes, CHUNK as u64);
+        assert!(running.sharing.is_none());
+        let (address, cookie) = paired_browser(&runtime, &receiving).await;
+        let resume =
+            serde_json::json!({"resumeCode": resume_code, "signature": signature}).to_string();
+        assert_eq!(
+            http(
+                &address,
+                "POST",
+                "/api/uploads/resume",
+                &[("Cookie", &old_cookie), json],
+                resume.as_bytes()
+            )
+            .await
+            .status,
+            401
+        );
+        let wrong =
+            serde_json::json!({"resumeCode": resume_code, "signature": "other"}).to_string();
+        assert_eq!(
+            http(
+                &address,
+                "POST",
+                "/api/uploads/resume",
+                &[("Cookie", &cookie), json],
+                wrong.as_bytes()
+            )
+            .await
+            .status,
+            400
+        );
+        let resumed = http(
+            &address,
+            "POST",
+            "/api/uploads/resume",
+            &[("Cookie", &cookie), json],
+            resume.as_bytes(),
+        )
+        .await;
+        assert_eq!(resumed.status, 200);
+        assert_eq!(resumed.json()["transferredBytes"], CHUNK);
+        let offset = CHUNK.to_string();
+        let remainder = http(
+            &address,
+            "PUT",
+            &chunk_path,
+            &[("Cookie", &cookie), ("Upload-Offset", &offset)],
+            last,
+        )
+        .await;
+        assert_eq!(remainder.status, 200);
+        let complete = format!("/api/uploads/{id}/complete");
+        for _ in 0..2 {
+            let result = http(&address, "POST", &complete, &[("Cookie", &cookie)], b"").await;
+            assert_eq!(result.json()["status"], "complete");
+        }
+        assert_eq!(
+            fs::read(receiving.join("resume.bin")).unwrap(),
+            [first.as_slice(), last].concat()
+        );
+        assert!(!pending.exists());
+        assert_eq!(
+            request(&runtime, Action::Stop).await.unwrap(),
+            Some(Reply::Stopped)
+        );
+        assert!(restarted.0.wait().unwrap().success());
     });
 }
