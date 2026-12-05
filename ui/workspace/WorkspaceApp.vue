@@ -2,10 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DashboardPage from './DashboardPage.vue';
 import CleanupDialog from './CleanupDialog.vue';
+import ThemeDialog from './ThemeDialog.vue';
 import TransferPage from './transfer/TransferPage.vue';
 import { brandIcon } from '../shared/brand';
 import { size } from '../shared/format';
-import { changeTheme, readTheme, syncNativeTheme, type ThemePreference } from '../shared/theme';
+import { readTheme, syncNativeTheme } from '../shared/theme';
 import { errorText, invoke } from '../shared/tauri';
 import { buildTreemap, totalOf, type BatchCleanupResult, type CacheApp, type Entry, type ScanReport } from './storage';
 
@@ -43,7 +44,6 @@ const cleanupDialog = ref<InstanceType<typeof CleanupDialog>>();
 const mapWidth = ref(0);
 const mapHeight = ref(0);
 const tiles = computed(() => buildTreemap(rows.value, filter.value, mapWidth.value, mapHeight.value));
-const colors = ['#25565d', '#414c77', '#704937', '#3c5748', '#554967'];
 const displayed = computed(() => {
   const start = cached.value ? cachePage.value * pageSize.value : 0;
   const end = cached.value ? start + pageSize.value : rows.value.length;
@@ -210,23 +210,12 @@ async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
 }
 
 const nativeTools = ref(false);
-const themeDialog = ref<HTMLDialogElement>();
-const theme = ref(readTheme());
-const themeOptions = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' },
-] as const;
-
-function selectTheme(value: ThemePreference): void {
-  theme.value = value;
-  changeTheme(value);
-}
+const themeDialog = ref<InstanceType<typeof ThemeDialog>>();
 
 const openDashboard = () => switchPage('dashboard');
 let observer: ResizeObserver;
 onMounted(() => {
-  syncNativeTheme(theme.value);
+  syncNativeTheme(readTheme());
   void invoke<boolean>('has_native_tools').then(value => { nativeTools.value = value; }).catch(() => {});
   window.addEventListener('disklens-open-status', openDashboard);
   observer = new ResizeObserver(() => {
@@ -261,21 +250,12 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       <button id="transfer-tab" :aria-pressed="page === 'transfer'" @click="switchPage('transfer')">互传</button>
     </nav>
     <div class="main-header-actions">
-      <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.showModal()">主题</button>
+      <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.open()">主题</button>
       <button v-if="nativeTools" id="capture-open" @click="command('open_capture')">截图</button>
       <button v-show="diskVisible" id="choose" class="primary" :disabled="busy" @click="choose">选择文件夹…</button>
     </div>
   </header>
-  <dialog ref="themeDialog" class="theme-dialog" aria-labelledby="theme-title">
-    <form method="dialog">
-      <h2 id="theme-title">主题</h2>
-      <div class="theme-options" role="group" aria-label="外观">
-        <button v-for="option in themeOptions" :key="option.value" type="button"
-          :aria-pressed="theme === option.value" @click="selectTheme(option.value)">{{ option.label }}</button>
-      </div>
-      <menu><button class="primary">完成</button></menu>
-    </form>
-  </dialog>
+  <ThemeDialog ref="themeDialog" />
   <div v-show="cached && apps.length" id="cache-app" class="cache-apps" role="group" aria-label="筛选应用">
     <button v-for="app in filters" :key="app.name" type="button" :disabled="busy" :data-app="app.name"
       :data-empty="app.candidates === 0" :aria-pressed="app.name === filter"
@@ -322,7 +302,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
           class="tile" :data-row="item.index" :aria-pressed="selected === item.index"
           :title="item.aggregate ? item.title + ' · ' + size(item.bytes, 2) : rows[item.index].path"
           :style="{ left: x + 3 + 'px', top: y + 3 + 'px', width: Math.max(0, width - 6) + 'px',
-            height: Math.max(0, height - 6) + 'px', background: colors[index % colors.length] }"
+            height: Math.max(0, height - 6) + 'px', background: `var(--tile-${index % 5 + 1})` }"
           @click="select(item.index)" @dblclick="!item.aggregate && enter(item.index)"
           @keydown.enter.prevent="item.aggregate ? select(item.index) : enter(item.index)">
           <span v-show="height >= 35 && width >= 40">{{ item.title }}</span>

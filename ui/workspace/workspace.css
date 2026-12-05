@@ -20,11 +20,11 @@ aside { min-height: 0; background: var(--sidebar); display: grid; grid-template-
 #status { font-size: 12px; }
 .map { position: relative; overflow: hidden; background: var(--input); border: 1px solid var(--line); border-radius: 13px; }
 .empty { margin: 0; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
-.tile { color: #eef5fa; position: absolute; display: grid; align-content: center; justify-items: center; gap: 6px; min-width: 0; padding: 4px; overflow: hidden; border: 0; border-radius: 9px; }
+.tile { color: var(--text); position: absolute; display: grid; align-content: center; justify-items: center; gap: 6px; min-width: 0; padding: 4px; overflow: hidden; border: 0; border-radius: 9px; }
 .tile[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
 .tile span, .tile small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .tile span { font-weight: 650; }
-.tile small { color: #e5edf4; font-variant-numeric: tabular-nums; }
+.tile small { color: var(--muted); font-variant-numeric: tabular-nums; }
 
 body.main-window {
   grid-template-rows: 66px auto minmax(0, 1fr);
@@ -79,6 +79,3 @@ body.main-window {
 .entry small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .main-header-actions { justify-self: end; display: flex; gap: 6px; }
-
-.theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.theme-options button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-line); background: var(--selected); }

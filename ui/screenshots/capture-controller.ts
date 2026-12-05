@@ -84,7 +84,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
     if (crop.w !== base.width || crop.h !== base.height) {
       drawing.save();
       dim(drawing, crop, '#0008');
-      drawing.strokeStyle = '#85ece2';
+      drawing.strokeStyle = getComputedStyle(root).getPropertyValue('--capture-guide').trim();
       drawing.lineWidth = Math.max(2, base.width / 560);
       drawing.setLineDash([9, 5]);
       drawing.strokeRect(crop.x, crop.y, crop.w, crop.h);

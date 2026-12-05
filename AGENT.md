@@ -68,7 +68,7 @@ Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备�
 
 ## 主题
 
-主窗口右上角可选择跟随系统、浅色或深色。偏好保存在本地 `localStorage` 的 `disklens.theme` 键中，由各窗口共享。`ui/shared/theme.ts` 负责应用外观、跟随系统变化和同步窗口，`set_app_theme` 负责原生窗口外观。浅色和深色各有 macOS 与 Windows 版标识，随主题切换应用内图标、macOS Dock 运行图标，以及 Windows 窗口和托盘图标。系统安装图标使用固定资源。调整界面颜色时复用 `ui/shared/style.css` 中的颜色变量。应用标识 `local.disklens.tauri` 继续用于现有设置。
+主窗口右上角的主题面板独立设置配色与外观。配色有雾银紫、玄岩铜、靛夜蓝、深松绿，默认雾银紫，保存在 `disklens.palette`。外观可跟随系统或固定浅色、深色，沿用 `disklens.theme`。`ui/shared/theme.ts` 负责读取、应用和同步各窗口的设置，`set_app_theme` 负责原生窗口外观。浅色和深色各有 macOS 与 Windows 版标识，应用内图标、macOS Dock 运行图标以及 Windows 窗口和托盘图标跟随外观。系统安装图标使用固定资源。配色与磁盘面积图的变量在 `ui/shared/palettes.css` 定义，共用界面变量在 `ui/shared/style.css` 定义。应用标识 `local.disklens.tauri` 继续用于现有设置。
 
 ## 必须保留的行为
 

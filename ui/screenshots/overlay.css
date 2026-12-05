@@ -1,16 +1,16 @@
 body.overlay {
   display: block;
   overflow: hidden;
-  background: #101722;
+  background: var(--canvas);
   -webkit-user-select: none;
   user-select: none;
 }
 #desktop, #surface { position: fixed; inset: 0; width: 100%; height: 100%; }
 #surface { cursor: crosshair; touch-action: none; }
-#frame { position: absolute; border: 1px solid #99fff0; box-shadow: 0 0 0 100vmax #07121c8f; }
+#frame { position: absolute; border: 1px solid var(--capture-guide); box-shadow: 0 0 0 100vmax #07121c8f; }
 #surface[data-tool="select"] #frame { cursor: move; }
 #surface[data-tool="text"] #frame { cursor: text; }
-#frame span { position: absolute; width: 9px; height: 9px; border: 1px solid #194641; border-radius: 2px; background: #c3fff1; }
+#frame span { position: absolute; width: 9px; height: 9px; border: 1px solid #212127; border-radius: 2px; background: var(--capture-guide); }
 #frame [data-edge="nw"] { left: -5px; top: -5px; cursor: nwse-resize; }
 #frame [data-edge="n"] { left: calc(50% - 4px); top: -5px; cursor: ns-resize; }
 #frame [data-edge="ne"] { right: -5px; top: -5px; cursor: nesw-resize; }
