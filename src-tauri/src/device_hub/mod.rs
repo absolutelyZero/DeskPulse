@@ -31,7 +31,7 @@ async fn snapshot(runtime: &Path) -> Result<HubSnapshot, String> {
         Some(Reply::Snapshot { snapshot }) if snapshot.protocol_version == PROTOCOL_VERSION => {
             Ok(snapshot)
         }
-        Some(Reply::Incompatible { supported: 1 }) => {
+        Some(Reply::Incompatible { supported: 1 | 2 }) => {
             Ok(HubSnapshot::new(ServiceState::UpgradeRequired))
         }
         Some(Reply::Rejected { message }) => Err(message),
@@ -97,15 +97,22 @@ pub async fn hub_start_service(
         return Ok(current);
     }
     if current.service == ServiceState::UpgradeRequired {
-        match device_hub_api::request_version(&runtime, 1, Action::Stop)
+        if let Some(Reply::Incompatible {
+            supported: supported @ (1 | 2),
+        }) = device_hub_api::request(&runtime, Action::Snapshot)
             .await
             .map_err(|error| error.to_string())?
         {
-            Some(Reply::Stopped) => {
-                wait_for_service(&runtime, ServiceState::NotConnected).await?;
+            match device_hub_api::request_version(&runtime, supported, Action::Stop)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                Some(Reply::Stopped) => {
+                    wait_for_service(&runtime, ServiceState::NotConnected).await?;
+                }
+                None => {}
+                _ => return Err("无法停止旧版互传后台服务".into()),
             }
-            None => {}
-            _ => return Err("无法停止旧版互传后台服务".into()),
         }
     }
     spawn_service(&runtime)?;

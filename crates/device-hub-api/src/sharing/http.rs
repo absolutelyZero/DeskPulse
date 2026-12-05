@@ -18,7 +18,7 @@ const COOKIE: &str = "deskpulse_session";
 
 pub(super) fn router(share: Arc<Share>) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(include_str!("phone.html")) }))
+        .route("/", get(landing_page))
         .route(
             "/phone.css",
             get(|| async {
@@ -47,6 +47,23 @@ pub(super) fn router(share: Arc<Share>) -> Router {
         .layer(DefaultBodyLimit::max(8 * 1024))
         .layer(middleware::from_fn_with_state(share.clone(), guard))
         .with_state(share)
+}
+
+async fn landing_page(
+    Extract(share): Extract<Arc<Share>>,
+    method: axum::http::Method,
+) -> Result<Html<&'static str>> {
+    let mut state = locked(share.state.lock())?;
+    if !state.open {
+        return Err(TransferError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "局域网互传已关闭",
+        ));
+    }
+    if method == axum::http::Method::GET {
+        state.page_opened = true;
+    }
+    Ok(Html(include_str!("phone.html")))
 }
 
 async fn guard(

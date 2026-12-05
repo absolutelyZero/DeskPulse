@@ -138,7 +138,8 @@ watch(() => props.active, (active, _, onCleanup) => {
             <img v-if="qr" :src="qr" alt="手机互传二维码" width="124" height="124">
             <div>
               <p>{{ share.url ? '用手机相机扫码，然后在电脑上确认。' : '二维码已使用或过期。刷新后可添加设备。' }}</p>
-              <input v-if="share.url" class="pair-url" :value="share.url" readonly aria-label="手机访问地址" @focus="($event.target as HTMLInputElement).select()">
+              <input class="pair-url" :value="share.url || share.origin" readonly aria-label="手机访问地址" @focus="($event.target as HTMLInputElement).select()">
+              <p>{{ share.pageOpened ? '电脑已收到网页访问。' : '等待网页访问。扫码失败时可将上方完整地址粘贴到手机浏览器，保留 http://。' }}</p>
               <p class="directory" :title="share.receiveDirectory">{{ share.receiveDirectory }}</p>
             </div>
           </div>

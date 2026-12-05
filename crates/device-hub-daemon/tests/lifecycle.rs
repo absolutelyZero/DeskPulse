@@ -175,13 +175,41 @@ fn qr_pairing_and_two_way_file_transfer() {
         .await
         .sharing
         .unwrap();
+        assert!(!sharing.page_opened);
         let url = sharing.url.unwrap();
         let (address, code) = url
             .strip_prefix("http://")
             .unwrap()
             .split_once("/#")
             .unwrap();
-        assert_eq!(http(address, "GET", "/", &[], b"").await.status, 200);
+        assert_eq!(sharing.origin, format!("http://{address}"));
+        assert_eq!(http(address, "HEAD", "/", &[], b"").await.status, 200);
+        assert!(
+            !snapshot(&runtime, Action::Snapshot)
+                .await
+                .sharing
+                .unwrap()
+                .page_opened
+        );
+        assert_eq!(
+            http(
+                address,
+                "GET",
+                "/",
+                &[("Sec-Fetch-Site", "cross-site")],
+                b""
+            )
+            .await
+            .status,
+            200
+        );
+        assert!(
+            snapshot(&runtime, Action::Snapshot)
+                .await
+                .sharing
+                .unwrap()
+                .page_opened
+        );
         assert_eq!(
             http(address, "GET", "/api/session", &[], b"").await.status,
             401
@@ -341,6 +369,12 @@ fn qr_pairing_and_two_way_file_transfer() {
             401
         );
 
+        let refreshed = snapshot(&runtime, Action::RefreshCode)
+            .await
+            .sharing
+            .unwrap();
+        assert!(!refreshed.page_opened);
+        assert_ne!(refreshed.url.as_deref(), Some(url.as_str()));
         let stopped = snapshot(&runtime, Action::CloseShare).await;
         assert!(stopped.sharing.is_none());
         assert_eq!(

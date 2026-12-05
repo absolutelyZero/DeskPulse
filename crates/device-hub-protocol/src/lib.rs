@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{net::Ipv4Addr, path::PathBuf};
 
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +33,8 @@ impl HubSnapshot {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareSnapshot {
+    pub origin: String,
+    pub page_opened: bool,
     pub url: Option<String>,
     pub expires_in_seconds: u64,
     pub receive_directory: PathBuf,
@@ -133,7 +135,7 @@ mod tests {
         let json = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"protocolVersion": 2, "service": "not_connected"})
+            serde_json::json!({"protocolVersion": 3, "service": "not_connected"})
         );
         assert_eq!(
             serde_json::from_value::<HubSnapshot>(json).unwrap(),

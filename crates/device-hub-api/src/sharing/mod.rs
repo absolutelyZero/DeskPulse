@@ -147,6 +147,7 @@ impl Fingerprint {
 
 struct State {
     open: bool,
+    page_opened: bool,
     code: Option<Code>,
     sessions: BTreeMap<String, Session>,
     tasks: VecDeque<Task>,
@@ -169,6 +170,8 @@ impl Share {
             .as_ref()
             .filter(|code| code.deadline > Instant::now());
         Ok(ShareSnapshot {
+            origin: format!("http://{}", self.address),
+            page_opened: state.page_opened,
             url: code.map(|code| format!("http://{}/#{}", self.address, code.value)),
             expires_in_seconds: code.map_or(0, |code| {
                 code.deadline
@@ -283,6 +286,7 @@ impl Sharing {
             pending,
             state: Mutex::new(State {
                 open: true,
+                page_opened: false,
                 code: Some(Code::new()?),
                 sessions: BTreeMap::new(),
                 tasks: VecDeque::new(),
@@ -314,7 +318,12 @@ impl Sharing {
             .ok_or_else(|| invalid("请先开启局域网互传"))?
             .share;
         match action {
-            Action::RefreshCode => locked(share.state.lock())?.code = Some(Code::new()?),
+            Action::RefreshCode => {
+                let code = Code::new()?;
+                let mut state = locked(share.state.lock())?;
+                state.code = Some(code);
+                state.page_opened = false;
+            }
             Action::DecidePairing { device_id, allow } => {
                 let mut state = locked(share.state.lock())?;
                 let key = state
