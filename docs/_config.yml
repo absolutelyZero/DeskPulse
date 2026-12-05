@@ -1,0 +1,7 @@
+title: DeskPulse
+description: 桌面脉搏 · 功能手册
+lang: zh-CN
+markdown: kramdown
+exclude:
+  - ARCHITECTURE.md
+  - DEVICE-HUB-ARCHITECTURE.md

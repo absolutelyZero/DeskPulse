@@ -2,6 +2,8 @@
 
 DeskPulse 0.3 使用 Rust + Tauri 2。前端使用 Vue 3、TypeScript 和 Vite 多页面构建。Rust 后端负责文件扫描、取消、缓存规则及清理校验。
 
+[在线功能手册](https://ptylll.github.io/DeskPulse/) · [仓库内功能文档](docs/index.md)
+
 ## 运行和构建
 
 安装 Node.js、rustup 和 带 macOS 11 或更新 SDK 的 Apple Command Line Tools 或 Xcode，然后在项目根目录运行：

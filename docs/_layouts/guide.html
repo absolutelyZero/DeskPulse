@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{ page.description | escape }}">
+  <meta name="theme-color" content="#151322">
+  <title>{{ page.title | escape }} · 桌面脉搏</title>
+  <link rel="icon" href="{{ '/assets/deskpulse.png' | relative_url }}" type="image/png">
+  <link rel="stylesheet" href="{{ '/assets/guide.css' | relative_url }}">
+</head>
+<body id="top">
+  <a class="skip-link" href="#manual">跳转到功能手册</a>
+  <header class="site-header">
+    <div class="wrap topbar">
+      <a class="brand" href="#top">
+        <img src="{{ '/assets/deskpulse.png' | relative_url }}" width="32" height="32" alt="">
+        DeskPulse
+      </a>
+      <a class="repo-link" href="https://github.com/ptylll/DeskPulse">GitHub 仓库 <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <section class="hero" aria-labelledby="page-title">
+    <div class="wrap hero-layout">
+      <div>
+        <span class="product-name">桌面脉搏</span>
+        <h1 id="page-title">DeskPulse<span>功能手册</span></h1>
+        <p>查看磁盘空间和实时系统状态，清理应用缓存，截取和标注屏幕，或在电脑与手机之间互传文件。</p>
+        <div class="hero-actions">
+          <a class="button" href="#platforms">查看安装方式</a>
+          <a class="hero-link" href="#manual">阅读功能手册 <span aria-hidden="true">↓</span></a>
+        </div>
+      </div>
+      <img class="hero-icon" src="{{ '/assets/deskpulse.png' | relative_url }}" width="210" height="210" alt="">
+    </div>
+  </section>
+  <main class="wrap manual" id="manual">
+    <nav aria-label="功能目录" class="contents">
+      <h2>目录</h2>
+      <ul>
+        <li><a href="#platforms">平台与安装</a></li>
+        <li><a href="#storage">磁盘分析</a></li>
+        <li><a href="#cleanup">应用清理</a></li>
+        <li><a href="#monitor">系统状态</a></li>
+        <li><a href="#weather">天气</a></li>
+        <li><a href="#capture">截图与标注</a></li>
+        <li><a href="#transfer">手机与电脑互传</a></li>
+        <li><a href="#appearance">主题与外观</a></li>
+      </ul>
+    </nav>
+    <article class="guide" aria-label="DeskPulse 功能手册">{{ content }}</article>
+  </main>
+  <footer>
+    <div class="wrap footer-inner">
+      <a class="brand" href="#top">DeskPulse <span>返回顶部 ↑</span></a>
+      <div>
+        <a href="https://github.com/ptylll/DeskPulse#运行和构建">开发与构建</a>
+        <a href="https://github.com/ptylll/DeskPulse/issues">问题反馈</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
