@@ -8,6 +8,9 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
+device-hub-protocol.workspace = true
+device-hub-api.workspace = true
+tokio.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["custom-protocol", "tray-icon", "image-png"] }

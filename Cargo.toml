@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "src-tauri",
+    "crates/device-hub-domain",
+    "crates/device-hub-protocol",
+    "crates/device-hub-core",
+    "crates/device-hub-daemon",
+    "crates/device-hub-api",
+]
+# Running Cargo from the repository root keeps the desktop entry point.
+default-members = ["src-tauri"]
+
+[workspace.package]
+edition = "2021"
+
+[workspace.dependencies]
+device-hub-domain = { path = "crates/device-hub-domain" }
+device-hub-protocol = { path = "crates/device-hub-protocol" }
+device-hub-core = { path = "crates/device-hub-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+device-hub-api = { path = "crates/device-hub-api" }
+tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }

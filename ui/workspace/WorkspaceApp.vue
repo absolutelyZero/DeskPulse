@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DashboardPage from './DashboardPage.vue';
+import TransferPage from './transfer/TransferPage.vue';
 import { brandIcon } from '../shared/brand';
 import { size } from '../shared/format';
 import { changeTheme, readTheme, syncNativeTheme, type ThemePreference } from '../shared/theme';
 import { errorText, invoke } from '../shared/tauri';
 import { buildTreemap, totalOf, type CacheApp, type Entry, type ScanReport } from './storage';
 
-type Page = 'disk' | 'caches' | 'dashboard';
+type Page = 'disk' | 'caches' | 'dashboard' | 'transfer';
 const page = ref<Page>('disk');
 const operation = ref<'scan' | 'trash' | null>(null);
 const busy = computed(() => operation.value !== null);
@@ -23,7 +24,7 @@ const history: string[] = [];
 const stackDepth = ref(0);
 const selected = ref(-1);
 const cached = computed(() => page.value === 'caches');
-const diskVisible = computed(() => page.value !== 'dashboard');
+const diskVisible = computed(() => page.value === 'disk' || page.value === 'caches');
 const scanWasCache = ref(false);
 const rows = computed(() => scanWasCache.value && filter.value
   ? allRows.value.filter(row => row.app === filter.value) : allRows.value);
@@ -97,7 +98,7 @@ function resetDiskHistory(): void {
 }
 
 function switchPage(mode: Page): void {
-  if (mode === 'dashboard') { page.value = mode; return; }
+  if (mode === 'dashboard' || mode === 'transfer') { page.value = mode; return; }
   if (busy.value) return;
   page.value = mode;
   resetDiskHistory();
@@ -228,7 +229,8 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
     <nav aria-label="工作区">
       <button id="analyze" :aria-pressed="page === 'disk'" :disabled="busy" @click="switchPage('disk')">磁盘分析</button>
       <button v-if="nativeTools" id="caches" :aria-pressed="cached" :disabled="busy" @click="switchPage('caches')">应用清理</button>
-      <button id="dashboard-tab" :aria-pressed="!diskVisible" @click="switchPage('dashboard')">状态</button>
+      <button id="dashboard-tab" :aria-pressed="page === 'dashboard'" @click="switchPage('dashboard')">状态</button>
+      <button id="transfer-tab" :aria-pressed="page === 'transfer'" @click="switchPage('transfer')">互传</button>
     </nav>
     <div class="main-header-actions">
       <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.showModal()">主题</button>
@@ -304,7 +306,8 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       </footer>
     </section>
   </main>
-  <DashboardPage :active="!diskVisible" />
+  <DashboardPage :active="page === 'dashboard'" />
+  <TransferPage :active="page === 'transfer'" />
   <dialog id="confirmation" ref="confirmation" @close="finishTrash">
     <form method="dialog">
       <h2>移到废纸篓？</h2>

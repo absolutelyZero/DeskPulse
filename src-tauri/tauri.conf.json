@@ -4,9 +4,9 @@
   "version": "0.3.0",
   "identifier": "local.disklens.tauri",
   "build": {
-    "beforeDevCommand": "npm run ui:dev",
+    "beforeDevCommand": "node scripts/prepare-device-hub.mjs && npm run ui:dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run ui:build",
+    "beforeBuildCommand": "node scripts/prepare-device-hub.mjs && npm run ui:build",
     "frontendDist": "../ui-dist"
   },
   "app": {
@@ -61,6 +61,7 @@
   },
   "bundle": {
     "active": true,
+    "externalBin": ["binaries/device-hub-daemon"],
     "targets": [
       "app"
     ],

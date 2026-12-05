@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 mod capture;
+mod device_hub;
 mod scan;
 mod status;
 
@@ -162,6 +163,9 @@ fn set_app_theme(app: AppHandle, preference: &str, dark: bool) -> Result<(), Str
 macro_rules! handler {
     ($($module:ident::$command:ident),* $(,)?) => {
         tauri::generate_handler![
+            device_hub::hub_get_snapshot,
+            device_hub::hub_start_service,
+            device_hub::hub_stop_service,
             has_native_tools,
             set_app_theme,
             scan_folder,
@@ -181,6 +185,7 @@ macro_rules! handler {
 fn main() {
     let builder = tauri::Builder::default()
         .manage(AppState::default())
+        .manage(device_hub::Lifecycle::default())
         .manage(Arc::new(Mutex::new(status::Sampler::default())))
         .setup(|app| {
             status::setup(app.handle())?;

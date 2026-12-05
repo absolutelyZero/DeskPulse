@@ -42,6 +42,7 @@ Windows 构建提供磁盘分析、系统状态和天气。原生截图、OCR、
 | 主窗口、磁盘分析和缓存清理 | `ui/workspace/WorkspaceApp.vue`、`ui/workspace/storage.ts`、`src-tauri/src/scan/` |
 | 主窗口状态面板和共享状态卡片 | `ui/workspace/DashboardPage.vue`、`ui/shared/StatusCards.vue`、`ui/shared/useStatus.ts`、`src-tauri/src/status/mod.rs` |
 | 应用图标、原生托盘和页面标识 | `src-tauri/icons/`、`ui/shared/brand.ts`、`ui/shared/assets/` |
+| 互传 Tab、版本化状态和后台进程 | `ui/workspace/transfer/`、`ui/shared/device-hub/`、`src-tauri/src/device_hub/`、`crates/device-hub-*/` |
 | 主题偏好和配色 | `ui/shared/theme.ts`、`ui/shared/style.css`、`ui/workspace/WorkspaceApp.vue`、`set_app_theme` |
 | 菜单栏弹窗和天气 | `ui/monitor/MonitorApp.vue`、`ui/monitor/WeatherPanel.vue`、`src-tauri/src/status/weather.rs` |
 | 截图工作台、选区覆盖层和贴图窗口 | `ui/screenshots/*App.vue`、`ui/screenshots/*-controller.ts`、`src-tauri/src/capture/mod.rs` |
@@ -49,6 +50,17 @@ Windows 构建提供磁盘分析、系统状态和天气。原生截图、OCR、
 | 窗口路由、权限和命令注册 | `vite.config.ts`、`src-tauri/tauri.conf.json`、`src-tauri/capabilities/`、`src-tauri/src/main.rs` |
 
 每个原生窗口都有独立的 HTML 入口和 Vue 应用。调整窗口入口时，同步检查 `tauri.conf.json` 中的 URL、截图模块中动态贴图窗口的 URL，以及 Vite 的入口配置。通过 `ui/shared/tauri.ts` 调用带类型的 Tauri IPC。常规界面状态和渲染由 Vue 管理。Vue 组件负责初始化和释放截图控制器，控制器负责 Canvas 绘制、指针和键盘交互。
+
+## 互传开发
+
+互传位于主窗口「状态」右侧。当前主窗口可通过受限 IPC 查询、启动和停止独立 Daemon。macOS 使用用户私有 Unix Socket，Windows 使用限当前用户的 Named Pipe。切换 Tab 或关闭桌面窗口时，已运行的服务继续可重连。手机配对与文件流待接入。域模型和本机 IPC 可以脱离 Tauri 测试。
+
+```sh
+cargo test --locked -p device-hub-domain -p device-hub-protocol -p device-hub-core -p device-hub-api -p device-hub-daemon
+cargo run --locked -p device-hub-daemon -- --check
+```
+
+Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备同架构的 sidecar。根 `Cargo.lock` 供整个 Cargo Workspace 共用。`.cargo/config.toml` 将构建产物保留在 `src-tauri/target/`。
 
 ## 主题
 

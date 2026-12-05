@@ -11,3 +11,4 @@
 !.env.example
 /.openidea/
 /docs/
+/src-tauri/binaries/
