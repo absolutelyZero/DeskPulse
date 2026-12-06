@@ -79,3 +79,8 @@ body.main-window {
 .entry small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .main-header-actions { justify-self: end; display: flex; gap: 6px; }
+
+@media (max-width: 880px) {
+  .top { padding-inline: 12px; gap: 8px; }
+  .top nav button, .main-header-actions > button { padding-inline: 8px; }
+}
