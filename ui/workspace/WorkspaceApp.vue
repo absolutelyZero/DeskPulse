@@ -8,7 +8,7 @@ import BrandMark from '../shared/BrandMark.vue';
 import { size } from '../shared/format';
 import { readTheme, syncNativeTheme } from '../shared/theme';
 import { errorText, invoke } from '../shared/tauri';
-import { buildTreemap, totalOf, type BatchCleanupResult, type CacheApp, type Entry, type ScanReport } from './storage';
+import { buildTreemap, cacheBlockReason, totalOf, type BatchCleanupResult, type CacheApp, type Entry, type ScanReport } from './storage';
 
 type Page = 'disk' | 'caches' | 'dashboard' | 'transfer';
 const page = ref<Page>('disk');
@@ -33,6 +33,7 @@ const rows = computed(() => scanWasCache.value && filter.value
 const filters = computed(() => [{ name: '', candidates: allRows.value.length }, ...apps.value]);
 const total = computed(() => totalOf(rows.value));
 const active = computed(() => rows.value[selected.value]);
+const activeCacheBlock = computed(() => active.value ? cacheBlockReason(active.value) : '');
 const cachePage = ref(0);
 const pageSize = ref(1);
 const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize.value)));
@@ -161,7 +162,7 @@ function back(): void {
 }
 
 function askTrash(): void {
-  if (!active.value || active.value.skipped || busy.value || !confirmation.value) return;
+  if (!active.value || activeCacheBlock.value || busy.value || !confirmation.value) return;
   confirmed.value = active.value;
   confirmation.value.returnValue = 'cancel';
   confirmation.value.showModal();
@@ -292,7 +293,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
         <div id="location" class="path" :title="location || undefined">{{ cached ? '应用缓存预览' : location || (hasScan ? '个人目录' : '选择一个文件夹') }}</div>
         <button id="refresh" :disabled="busy || !hasScan" @click="scan(location, cached)">重新扫描</button>
         <button v-if="cached" type="button" class="primary" aria-haspopup="dialog" :disabled="busy || !!error"
-          @click="cleanupDialog?.open(allRows)">一键清理</button>
+          @click="cleanupDialog?.open(rows, filter)">一键清理</button>
         <button v-show="operation === 'scan'" id="cancel" :disabled="cancelling"
           @click="cancelling = true; status = '正在取消扫描…'; command('cancel_scan')">取消扫描</button>
       </div>
@@ -312,13 +313,14 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       <footer>
         <div id="status" role="status">{{ status }}</div>
         <button id="reveal" :disabled="busy || !active" @click="command('reveal', { path: active.path })">在{{ nativeTools ? ' Finder ' : '文件资源管理器' }}中显示</button>
-        <button v-show="cached" id="trash" class="danger" :disabled="busy || !active || !!active.skipped" @click="askTrash">移到废纸篓…</button>
+        <button v-show="cached" id="trash" class="danger" :title="activeCacheBlock || undefined"
+          :disabled="busy || !active || !!activeCacheBlock" @click="askTrash">移到废纸篓…</button>
       </footer>
     </section>
   </main>
   <DashboardPage :active="page === 'dashboard'" />
   <TransferPage :active="page === 'transfer'" />
-  <CleanupDialog ref="cleanupDialog" :apply="applyCleanup" />
+  <CleanupDialog ref="cleanupDialog" :apply="applyCleanup" @rescan="scan(null, true)" />
   <dialog id="confirmation" ref="confirmation" @close="finishTrash">
     <form method="dialog">
       <h2>移到废纸篓？</h2>

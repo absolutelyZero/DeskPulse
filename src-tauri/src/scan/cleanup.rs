@@ -18,7 +18,7 @@ pub fn move_cache(
     home: &Path,
     rows: &mut Vec<Entry>,
     path: &str,
-    running: Option<&str>,
+    running: &str,
     move_to_trash: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     let index = rows
@@ -26,7 +26,7 @@ pub fn move_cache(
         .position(|entry| entry.path == path && entry.skipped == 0)
         .ok_or_else(|| "请先完整扫描此缓存".to_owned())?;
     let entry = &rows[index];
-    if running.is_some_and(|bundles| cache_in_use(entry, bundles)) {
+    if cache_in_use(entry, running) {
         return Err("应用仍在运行，请退出后重新扫描".into());
     }
     if !validates(home, entry) {
@@ -53,7 +53,7 @@ pub fn move_batch(
         if !seen.insert(path) {
             continue;
         }
-        match move_cache(home, rows, path, Some(running), &mut move_to_trash) {
+        match move_cache(home, rows, path, running, &mut move_to_trash) {
             Ok(()) => result.moved.push(path.clone()),
             Err(reason) => result.skipped.push(Skipped {
                 path: path.clone(),
@@ -106,6 +106,15 @@ mod tests {
             eligibility(&vs_code),
             Some(CleanupEligibility::Recommended)
         ));
+        let single = move_cache(
+            &home,
+            &mut report.rows,
+            vs_code.to_str().unwrap(),
+            "com.microsoft.VSCode",
+            |_| panic!("running application cache should not be moved"),
+        );
+        assert_eq!(single.unwrap_err(), "应用仍在运行，请退出后重新扫描");
+
         fs::rename(&cursor, cursor.with_extension("old")).unwrap();
         fs::create_dir(&cursor).unwrap();
         let paths = [&vs_code, &vs_code, &chrome, &cursor, &discord, &personal]

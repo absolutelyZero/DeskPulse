@@ -24,6 +24,11 @@ export interface BatchCleanupResult {
 
 export const totalOf = (rows: Entry[]) => rows.reduce((sum, row) => sum + BigInt(row.bytes), 0n);
 
+export function cacheBlockReason(row: Entry): string {
+  if (row.skipped) return '扫描不完整';
+  return row.cleanup === 'running' ? '应用正在运行' : '';
+}
+
 interface Tile {
   title: string;
   bytes: string | bigint;

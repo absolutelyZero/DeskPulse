@@ -128,7 +128,8 @@ async fn trash_cache(
         if session.active || !session.caches {
             return Err("请先扫描应用缓存".into());
         }
-        scan::cleanup::move_cache(&home, &mut session.rows, &path, None, |path| {
+        let running = scan::running_bundle_ids()?;
+        scan::cleanup::move_cache(&home, &mut session.rows, &path, &running, |path| {
             trash::delete(path).map_err(|error| error.to_string())
         })
     })
@@ -161,6 +162,26 @@ async fn trash_caches(
             &running,
             |path| trash::delete(path).map_err(|error| error.to_string()),
         ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn open_trash(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    if !cfg!(target_os = "macos") || window.label() != "main" {
+        return Err("仅支持从 macOS 主窗口打开废纸篓".into());
+    }
+    let path = home(&app)?.join(".Trash");
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = Command::new("/usr/bin/open")
+            .arg(path)
+            .status()
+            .map_err(|error| error.to_string())?;
+        if !status.success() {
+            return Err("无法打开废纸篓，请在 Finder 中打开".into());
+        }
+        Ok(())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -200,6 +221,7 @@ macro_rules! handler {
             reveal,
             trash_cache,
             trash_caches,
+            open_trash,
             status::system_status,
             status::open_main,
             status::open_dashboard,
