@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DashboardPage from './DashboardPage.vue';
 import CleanupDialog from './CleanupDialog.vue';
 import ThemeDialog from './ThemeDialog.vue';
+import UpdateDialog from './UpdateDialog.vue';
 import TransferPage from './transfer/TransferPage.vue';
 import BrandMark from '../shared/BrandMark.vue';
 import { size } from '../shared/format';
@@ -251,6 +252,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       <button id="transfer-tab" :aria-pressed="page === 'transfer'" @click="switchPage('transfer')">互传</button>
     </nav>
     <div class="main-header-actions">
+      <UpdateDialog :disabled="busy" />
       <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.open()">主题</button>
       <button v-if="nativeTools" id="capture-open" title="框选当前画面 · ⌘⇧X" @click="command('start_capture_overlay', { delayed: false })">截图</button>
       <button v-show="diskVisible" id="choose" class="primary" :disabled="busy" @click="choose">选择文件夹…</button>

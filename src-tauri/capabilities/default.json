@@ -1,6 +1,13 @@
 {
   "identifier": "main",
-  "description": "Native directory picker",
+  "description": "Native directory picker and desktop updates",
   "windows": ["main"],
-  "permissions": ["dialog:allow-open"]
+  "permissions": [
+    "dialog:allow-open",
+    "core:resources:allow-close",
+    "process:allow-restart",
+    "updater:allow-check",
+    "updater:allow-download",
+    "updater:allow-install"
+  ]
 }

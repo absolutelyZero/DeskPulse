@@ -1,13 +1,14 @@
 {
   "name": "DeskPulse",
-  "version": "0.1.0",
+  "version": "0.3.1",
   "private": true,
   "scripts": {
     "dev": "node scripts/tauri-local.mjs dev",
     "build": "node scripts/tauri-local.mjs build",
     "ui:dev": "vite",
     "ui:build": "vite build",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc --noEmit",
+    "updater:manifest": "node scripts/prepare-update-release.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0",
@@ -17,6 +18,9 @@
     "vue-tsc": "^3.3.14"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "qrcode-generator": "^2.0.4",
     "vue": "^3.5.47"
   }

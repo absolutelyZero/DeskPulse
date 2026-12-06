@@ -76,12 +76,21 @@ jobs:
             hdiutil verify "$image"
           done
 
-      - name: Upload macOS disk image
+      - name: Archive the macOS updater package
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bundle_dir="src-tauri/target/$RUST_TARGET/release/bundle/macos"
+          COPYFILE_DISABLE=1 tar -czf "$bundle_dir/DeskPulse.app.tar.gz" -C "$bundle_dir" DeskPulse.app
+
+      - name: Upload macOS packages
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.artifact }}
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/DeskPulse.app.tar.gz
           if-no-files-found: error
           compression-level: 0
 
