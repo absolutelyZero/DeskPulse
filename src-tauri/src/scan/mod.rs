@@ -191,15 +191,17 @@ pub fn disk(root: &Path, cancelled: &AtomicBool) -> std::io::Result<Scan> {
             continue;
         };
         let path = entry.path();
-        let directory = fs::symlink_metadata(&path)
-            .map(|child| {
-                child.is_dir() && !is_reparse_point(&child) && device(&child) == device(&meta)
-            })
-            .unwrap_or(false);
+        let directory = fs::symlink_metadata(&path).ok().filter(|child| {
+            child.is_dir() && !is_reparse_point(child) && device(child) == device(&meta)
+        });
+        let id = directory
+            .as_ref()
+            .map(directory_identity)
+            .unwrap_or_default();
         let usage = walk(&path, device(&meta), &mut seen, cancelled);
         rows.push((
             usage.bytes,
-            row(&path, &title, usage, String::new(), directory),
+            row(&path, &title, usage, id, directory.is_some()),
         ));
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
@@ -209,6 +211,16 @@ pub fn disk(root: &Path, cancelled: &AtomicBool) -> std::io::Result<Scan> {
         skipped,
         cache_apps: Vec::new(),
     })
+}
+
+#[cfg(unix)]
+fn directory_identity(meta: &fs::Metadata) -> String {
+    format!("{}:{}", meta.dev(), meta.ino())
+}
+
+#[cfg(windows)]
+fn directory_identity(_: &fs::Metadata) -> String {
+    String::new()
 }
 
 fn cache_path(home: &Path, relative: &Path) -> Option<(PathBuf, fs::Metadata)> {
@@ -260,6 +272,30 @@ fn profiles(home: &Path, relative: &Path) -> Vec<String> {
 }
 
 pub fn caches(home: &Path, cancelled: &AtomicBool, running: &str) -> Scan {
+    scan_caches(home, cancelled, running, None)
+}
+
+pub fn related_caches(
+    home: &Path,
+    selected: &Entry,
+    cancelled: &AtomicBool,
+    running: &str,
+) -> Result<Scan, String> {
+    let path = Path::new(&selected.path);
+    let changed = "所选目录已变化，请重新扫描磁盘";
+    let meta = fs::symlink_metadata(path).map_err(|_| changed)?;
+    if !selected.directory || !meta.is_dir() || directory_identity(&meta) != selected.identity {
+        return Err(changed.into());
+    }
+    let scope = fs::canonicalize(path).map_err(|_| changed)?;
+    let resolved = fs::symlink_metadata(&scope).map_err(|_| changed)?;
+    if directory_identity(&resolved) != selected.identity {
+        return Err(changed.into());
+    }
+    Ok(scan_caches(home, cancelled, running, Some(&scope)))
+}
+
+fn scan_caches(home: &Path, cancelled: &AtomicBool, running: &str, scope: Option<&Path>) -> Scan {
     let mut rows = Vec::new();
     let mut cache_apps = Vec::new();
     let mut seen = HashSet::new();
@@ -277,6 +313,9 @@ pub fn caches(home: &Path, cancelled: &AtomicBool, running: &str) -> Scan {
             let Some((path, meta)) = cache_path(home, &candidate.relative) else {
                 continue;
             };
+            if scope.is_some_and(|scope| !path.starts_with(scope)) {
+                continue;
+            }
             if !seen.insert(path.clone()) {
                 continue;
             }
@@ -302,7 +341,7 @@ pub fn caches(home: &Path, cancelled: &AtomicBool, running: &str) -> Scan {
     }
     rows.sort_by(|a, b| a.app.cmp(&b.app).then_with(|| a.path.cmp(&b.path)));
     Scan {
-        path: home.to_string_lossy().into_owned(),
+        path: scope.unwrap_or(home).to_string_lossy().into_owned(),
         rows,
         skipped,
         cache_apps,
@@ -355,6 +394,52 @@ pub fn running_bundle_ids() -> Result<String, String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn related_cache_scan_limits_preview_and_cleanup_to_the_selected_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let chrome = root.join("Library/Caches/Google/Chrome");
+        let default = chrome.join("Default");
+        let cache = default.join("Cache");
+        let prefix_sibling = chrome.join("Default Extra/Cache");
+        let other_profile = chrome.join("Profile 1/Cache");
+        let site_data = default.join("IndexedDB");
+        let nested = cache.join("objects");
+        let link = chrome.join("Linked");
+        for path in [&prefix_sibling, &other_profile, &site_data, &nested] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("data"), b"fixture").unwrap();
+        }
+        symlink(&default, &link).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let scan = disk(&chrome, &cancelled).unwrap();
+        let selected = scan.rows.iter().find(|row| row.title == "Default").unwrap();
+        let linked = scan.rows.iter().find(|row| row.title == "Linked").unwrap();
+        let nested_scan = disk(&cache, &cancelled).unwrap();
+        let nested_row = nested_scan.rows.first().unwrap();
+        assert!(related_caches(&root, linked, &cancelled, "").is_err());
+        assert!(related_caches(&root, nested_row, &cancelled, "")
+            .unwrap()
+            .rows
+            .is_empty());
+
+        let mut report = related_caches(&root, selected, &cancelled, "").unwrap();
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(Path::new(&report.rows[0].path), cache);
+        let paths = [&other_profile, &prefix_sibling, &site_data, &cache]
+            .map(|path| path.to_str().unwrap().to_owned())
+            .to_vec();
+        let mut moved = Vec::new();
+        cleanup::move_batch(&root, &mut report.rows, paths, "", |path| {
+            moved.push(path.to_owned());
+            Ok(())
+        });
+        assert_eq!(moved, [cache.to_str().unwrap()]);
+        fs::rename(&default, default.with_extension("old")).unwrap();
+        fs::create_dir(&default).unwrap();
+        assert!(related_caches(&root, selected, &cancelled, "").is_err());
+    }
 
     #[test]
     fn scans_all_app_rules_without_including_local_user_data() {

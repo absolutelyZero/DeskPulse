@@ -22,6 +22,7 @@ struct Session {
     active: bool,
     caches: bool,
     rows: Vec<Entry>,
+    related_rows: Vec<Entry>,
 }
 
 #[derive(Clone, Default)]
@@ -59,7 +60,7 @@ async fn scan_folder(
         *session = Session {
             active: true,
             caches,
-            rows: Vec::new(),
+            ..Session::default()
         };
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -76,6 +77,50 @@ async fn scan_folder(
         }
         let result = result?;
         session.rows = result.rows.clone();
+        Ok(result)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn scan_related_caches(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Scan, String> {
+    if !cfg!(target_os = "macos") || window.label() != "main" {
+        return Err("相关缓存预览仅支持 macOS 主窗口".into());
+    }
+    let home = home(&app)?;
+    let state = state.inner().clone();
+    let selected = {
+        let mut session = state.session.lock().map_err(|error| error.to_string())?;
+        if session.active || session.caches {
+            return Err("请先完成目录扫描".into());
+        }
+        session.related_rows.clear();
+        let selected = session
+            .rows
+            .iter()
+            .find(|row| row.directory && row.path == path)
+            .cloned()
+            .ok_or("请选择本次扫描中的目录")?;
+        state.cancelled.store(false, Ordering::Relaxed);
+        session.active = true;
+        selected
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = scan::running_bundle_ids()
+            .and_then(|running| scan::related_caches(&home, &selected, &state.cancelled, &running));
+        let mut session = state.session.lock().map_err(|error| error.to_string())?;
+        session.active = false;
+        if state.cancelled.load(Ordering::Relaxed) {
+            return Err("扫描已取消".into());
+        }
+        let result = result?;
+        session.related_rows = result.rows.clone();
         Ok(result)
     })
     .await
@@ -151,13 +196,18 @@ async fn trash_caches(
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut session = state.session.lock().map_err(|error| error.to_string())?;
-        if session.active || !session.caches {
+        if session.active || (!session.caches && session.related_rows.is_empty()) {
             return Err("请先扫描应用缓存".into());
         }
         let running = scan::running_bundle_ids()?;
+        let rows = if session.caches {
+            &mut session.rows
+        } else {
+            &mut session.related_rows
+        };
         Ok(scan::cleanup::move_batch(
             &home,
-            &mut session.rows,
+            rows,
             paths,
             &running,
             |path| trash::delete(path).map_err(|error| error.to_string()),
@@ -217,6 +267,7 @@ macro_rules! handler {
             has_native_tools,
             set_app_theme,
             scan_folder,
+            scan_related_caches,
             cancel_scan,
             reveal,
             trash_cache,

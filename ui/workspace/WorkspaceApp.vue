@@ -26,6 +26,7 @@ const filter = ref('');
 const history: string[] = [];
 const stackDepth = ref(0);
 const selected = ref(-1);
+const aggregateSelected = ref(false);
 const cached = computed(() => page.value === 'caches');
 const diskVisible = computed(() => page.value === 'disk' || page.value === 'caches');
 const scanWasCache = ref(false);
@@ -34,6 +35,9 @@ const rows = computed(() => scanWasCache.value && filter.value
 const filters = computed(() => [{ name: '', candidates: allRows.value.length }, ...apps.value]);
 const total = computed(() => totalOf(rows.value));
 const active = computed(() => rows.value[selected.value]);
+const relatedDirectory = computed(() => page.value === 'disk' && !aggregateSelected.value && active.value?.directory
+  ? active.value : undefined);
+const relatedScope = ref<Entry>();
 const activeCacheBlock = computed(() => active.value ? cacheBlockReason(active.value) : '');
 const cachePage = ref(0);
 const pageSize = ref(1);
@@ -73,6 +77,7 @@ async function scan(path: string | null, caches: boolean, prefix = ''): Promise<
   allRows.value = [];
   apps.value = [];
   selected.value = -1;
+  aggregateSelected.value = false;
   cachePage.value = 0;
   status.value = prefix + '正在扫描…';
   try {
@@ -121,14 +126,48 @@ function changePage(delta: number): void {
   selected.value = -1;
 }
 
-async function select(index: number): Promise<void> {
+async function select(index: number, aggregate = false): Promise<void> {
   selected.value = index;
+  aggregateSelected.value = aggregate;
   if (cached.value) {
     cachePage.value = Math.floor(index / pageSize.value);
   } else {
     await nextTick();
     entries.value?.querySelector(`[data-row="${index}"]`)?.scrollIntoView({ block: 'nearest' });
   }
+}
+
+async function previewRelated(directory: Entry): Promise<void> {
+  if (busy.value || page.value !== 'disk') return;
+  const previousStatus = status.value;
+  operation.value = 'scan';
+  cancelling.value = false;
+  status.value = '正在查找相关缓存…';
+  try {
+    const report = await invoke<ScanReport>('scan_related_caches', { path: directory.path });
+    if (cancelling.value) throw new Error('扫描已取消');
+    status.value = previousStatus;
+    if (page.value === 'disk') {
+      relatedScope.value = directory;
+      cleanupDialog.value?.open(report.rows, directory.title, directory.path);
+    }
+  } catch (reason) {
+    status.value = cancelling.value ? '扫描已取消' : errorText(reason);
+  } finally {
+    operation.value = null;
+    cancelling.value = false;
+  }
+}
+
+function openCacheCleanup(): void {
+  relatedScope.value = undefined;
+  cleanupDialog.value?.open(rows.value, filter.value);
+}
+
+function rescanCleanup(moved: boolean): void {
+  if (!relatedScope.value) void scan(null, true);
+  else if (moved) void scan(location.value, false);
+  else void previewRelated(relatedScope.value);
 }
 
 async function command(name: string, args?: Record<string, unknown>): Promise<void> {
@@ -186,11 +225,18 @@ async function finishTrash(): Promise<void> {
 }
 
 async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
-  if (busy.value || !cached.value) throw new Error('请先完成应用缓存扫描');
+  const related = page.value === 'disk' && !!relatedScope.value;
+  if (busy.value || (!cached.value && !related)) throw new Error('请先完成应用缓存扫描');
   operation.value = 'trash';
   status.value = '正在移到废纸篓…';
   try {
     const result = await invoke<BatchCleanupResult>('trash_caches', { paths });
+    if (related) {
+      status.value = result.moved.length
+        ? '已移到废纸篓 ' + result.moved.length + ' 项 · 重新扫描可更新磁盘图'
+        : '未移动任何项目';
+      return result;
+    }
     const moved = new Set(result.moved);
     const removedByApp = new Map<string, number>();
     allRows.value = allRows.value.filter(row => {
@@ -295,7 +341,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
         <div id="location" class="path" :title="location || undefined">{{ cached ? '应用缓存预览' : location || (hasScan ? '个人目录' : '选择一个文件夹') }}</div>
         <button id="refresh" :disabled="busy || !hasScan" @click="scan(location, cached)">重新扫描</button>
         <button v-if="cached" type="button" class="primary" aria-haspopup="dialog" :disabled="busy || !!error"
-          @click="cleanupDialog?.open(rows, filter)">一键清理</button>
+          @click="openCacheCleanup">一键清理</button>
         <button v-show="operation === 'scan'" id="cancel" :disabled="cancelling"
           @click="cancelling = true; status = '正在取消扫描…'; command('cancel_scan')">取消扫描</button>
       </div>
@@ -306,14 +352,16 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
           :title="item.aggregate ? item.title + ' · ' + size(item.bytes, 2) : rows[item.index].path"
           :style="{ left: x + 3 + 'px', top: y + 3 + 'px', width: Math.max(0, width - 6) + 'px',
             height: Math.max(0, height - 6) + 'px', background: `var(--tile-${index % 5 + 1})` }"
-          @click="select(item.index)" @dblclick="!item.aggregate && enter(item.index)"
-          @keydown.enter.prevent="item.aggregate ? select(item.index) : enter(item.index)">
+          @click="select(item.index, item.aggregate)" @dblclick="!item.aggregate && enter(item.index)"
+          @keydown.enter.prevent="item.aggregate ? select(item.index, true) : enter(item.index)">
           <span v-show="height >= 35 && width >= 40">{{ item.title }}</span>
           <small v-show="height >= 55 && width >= 52">{{ size(item.bytes, 2) }}</small>
         </button>
       </div>
       <footer>
         <div id="status" role="status">{{ status }}</div>
+        <button v-if="nativeTools && relatedDirectory" type="button" class="primary" :disabled="busy"
+          aria-haspopup="dialog" @click="previewRelated(relatedDirectory)">查看相关缓存</button>
         <button id="reveal" :disabled="busy || !active" @click="command('reveal', { path: active.path })">在{{ nativeTools ? ' Finder ' : '文件资源管理器' }}中显示</button>
         <button v-show="cached" id="trash" class="danger" :title="activeCacheBlock || undefined"
           :disabled="busy || !active || !!activeCacheBlock" @click="askTrash">移到废纸篓…</button>
@@ -322,7 +370,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
   </main>
   <DashboardPage :active="page === 'dashboard'" />
   <TransferPage :active="page === 'transfer'" />
-  <CleanupDialog ref="cleanupDialog" :apply="applyCleanup" @rescan="scan(null, true)" />
+  <CleanupDialog ref="cleanupDialog" :apply="applyCleanup" @rescan="rescanCleanup" />
   <dialog id="confirmation" ref="confirmation" @close="finishTrash">
     <form method="dialog">
       <h2>移到废纸篓？</h2>

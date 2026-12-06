@@ -5,11 +5,12 @@ import { size } from '../shared/format';
 import { cacheBlockReason, totalOf, type BatchCleanupResult, type Entry } from './storage';
 
 const props = defineProps<{ apply: (paths: string[]) => Promise<BatchCleanupResult> }>();
-const emit = defineEmits<{ rescan: [] }>();
+const emit = defineEmits<{ rescan: [moved: boolean] }>();
 const dialog = ref<HTMLDialogElement>();
 const dismiss = ref<HTMLButtonElement>();
 const candidates = ref<Entry[]>([]);
 const scope = ref('');
+const scopePath = ref('');
 const selected = ref(new Set<string>());
 const submitting = ref(false);
 const result = ref<BatchCleanupResult>();
@@ -41,14 +42,15 @@ function restoreRecommended(): void {
   selected.value = new Set(recommended.value.map(row => row.path));
 }
 
-function open(rows: Entry[], app: string): void {
+function open(rows: Entry[], label: string, directory = ''): void {
   if (!dialog.value || dialog.value.open) return;
   candidates.value = rows.filter(row => row.cleanup && (row.bytes !== '0' || row.skipped))
     .sort((left, right) => {
       const difference = BigInt(right.bytes) - BigInt(left.bytes);
       return difference > 0n ? 1 : difference < 0n ? -1 : 0;
     });
-  scope.value = app || '全部应用';
+  scope.value = label || '全部应用';
+  scopePath.value = directory;
   restoreRecommended();
   result.value = undefined;
   error.value = '';
@@ -80,7 +82,7 @@ async function openTrash(): Promise<void> {
 
 function rescan(): void {
   dialog.value?.close();
-  emit('rescan');
+  emit('rescan', !!result.value?.moved.length);
 }
 
 defineExpose({ open });
@@ -92,13 +94,15 @@ defineExpose({ open });
       <header>
         <h2 id="cleanup-title">{{ result ? '清理结果' : '一键清理' }}</h2>
         <p class="cleanup-scope">范围 · {{ scope }}</p>
+        <p v-if="scopePath" class="cleanup-scope scope-path" :title="scopePath">{{ scopePath }}</p>
         <p v-if="result" class="cleanup-summary" role="status">
           已移到废纸篓 {{ result.moved.length }} 项<template v-if="result.moved.length"> · {{ size(totalOf(movedRows), 2) }} 逻辑大小</template><template v-if="result.skipped.length"> · 跳过 {{ result.skipped.length }} 项</template>
         </p>
         <p v-else-if="groups.length" class="cleanup-summary" aria-live="polite">
           已选 {{ selectedRows.length }} 项 · {{ size(totalOf(selectedRows), 2) }} 逻辑大小
         </p>
-        <p v-else>{{ blocked.length ? '当前没有可以移到废纸篓的项目。' : '本次扫描没有发现可清理的缓存。' }}</p>
+        <p v-else-if="blocked.length">当前没有可以移到废纸篓的项目。</p>
+        <p v-else>{{ scopePath ? '该目录内没有找到匹配现有规则的缓存。' : '本次扫描没有发现可清理的缓存。' }}</p>
       </header>
       <div v-if="result" class="cleanup-list">
         <section v-if="result.skipped.length" aria-label="本次跳过">
@@ -152,13 +156,14 @@ defineExpose({ open });
         </div>
       </template>
       <p v-if="result?.moved.length" class="cleanup-note">
-        以上大小来自扫描时的统计。需要恢复文件时，可在 Finder 废纸篓中选择「放回原处」。
+        大小来自扫描时的统计。废纸篓中的项目仍占用空间，可在 Finder 中选择「放回原处」恢复。
       </p>
       <p v-else-if="!result && blocked.length && !groups.length" class="cleanup-note">退出相关应用或处理扫描问题后，可以重新扫描。</p>
       <p v-if="error" class="cleanup-error" role="alert">{{ error }}</p>
       <menu>
         <button v-if="result?.moved.length" type="button" @click="openTrash">打开废纸篓</button>
-        <button v-if="result?.skipped.length || (!result && blocked.length && !groups.length)" type="button" @click="rescan">重新扫描</button>
+        <button v-if="(scopePath && result?.moved.length) || result?.skipped.length || (!result && blocked.length && !groups.length)"
+          type="button" @click="rescan">{{ scopePath && result?.moved.length ? '刷新磁盘图' : '重新扫描' }}</button>
         <button ref="dismiss" type="button" autofocus :disabled="submitting" @click="dialog?.close()">{{ result || !groups.length ? '完成' : '取消' }}</button>
         <button v-if="!result && groups.length" type="button" class="danger" :disabled="submitting || !selectedRows.length" @click="apply">
           {{ submitting ? '正在移到废纸篓…' : '移到废纸篓' }}
@@ -174,6 +179,7 @@ defineExpose({ open });
 header h2, header p, menu, .cleanup-note, .cleanup-error { margin: 0; }
 header h2 { margin-bottom: 4px; }
 .cleanup-scope, .cleanup-note { color: var(--muted); font-size: 12px; }
+.scope-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cleanup-summary { margin-top: 7px; font-weight: 650; }
 .cleanup-options { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .cleanup-options p { margin-inline-end: auto; }
