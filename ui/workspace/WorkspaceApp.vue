@@ -4,7 +4,7 @@ import DashboardPage from './DashboardPage.vue';
 import CleanupDialog from './CleanupDialog.vue';
 import ThemeDialog from './ThemeDialog.vue';
 import TransferPage from './transfer/TransferPage.vue';
-import { brandIcon } from '../shared/brand';
+import BrandMark from '../shared/BrandMark.vue';
 import { size } from '../shared/format';
 import { readTheme, syncNativeTheme } from '../shared/theme';
 import { errorText, invoke } from '../shared/tauri';
@@ -242,7 +242,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
 
 <template>
   <header class="top">
-    <div class="brand"><img class="mark" :src="brandIcon" alt="">桌面脉搏</div>
+    <div class="brand"><BrandMark class="mark" />桌面脉搏</div>
     <nav aria-label="工作区">
       <button id="analyze" :aria-pressed="page === 'disk'" :disabled="busy" @click="switchPage('disk')">磁盘分析</button>
       <button v-if="nativeTools" id="caches" :aria-pressed="cached" :disabled="busy" @click="switchPage('caches')">应用清理</button>

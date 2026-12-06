@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="8 8 84 84" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+  <path style="stroke:var(--brand-accent,currentColor)" d="M29 25Q29 20 34 20H79Q85 20 85 26V59Q85 64 80 64"/>
+  <path d="M23 34H66Q73 34 73 41V72Q73 79 66 79H23Q16 79 16 72V41Q16 34 23 34Z"/>
+  <path style="stroke:var(--brand-accent,currentColor)" stroke-width="4.5" d="M28 58H38L45 49L51 64L57 58H62"/>
+</svg>

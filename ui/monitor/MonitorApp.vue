@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import StatusCards from '../shared/StatusCards.vue';
-import { brandIcon } from '../shared/brand';
+import BrandMark from '../shared/BrandMark.vue';
 import { size, percent } from '../shared/format';
 import { errorText, invoke } from '../shared/tauri';
 import { useStatus } from '../shared/useStatus';
@@ -20,7 +20,7 @@ async function run(command: string, args?: Record<string, unknown>): Promise<voi
 <template>
   <header class="monitor-header">
     <div>
-      <div class="eyebrow"><img :src="brandIcon" alt=""> 桌面脉搏</div>
+      <div class="eyebrow"><BrandMark /> 桌面脉搏</div>
       <h1>系统状态</h1>
       <p v-show="tab === 'system'" id="details">{{ sample ? [sample.cpu_name, sample.os && (sample.os_name || 'macOS') + ' ' + sample.os].filter(Boolean).join(' · ') : '正在读取系统信息…' }}</p>
     </div>
