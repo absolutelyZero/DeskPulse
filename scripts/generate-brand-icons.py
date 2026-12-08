@@ -1,4 +1,4 @@
-"""Generate DeskPulse PNG, ICO and ICNS assets. Requires Pillow and npm ci."""
+"""Generate DeskPulse PNG, ICO and ICNS assets. Requires Pillow, npm ci and iconutil on macOS."""
 
 from copy import deepcopy
 from pathlib import Path
@@ -14,6 +14,23 @@ WEBVIEW = ROOT / "ui/shared/assets"
 SVG = "http://www.w3.org/2000/svg"
 ET.register_namespace("", SVG)
 SOURCE = ET.parse(ROOT / "docs/_includes/deskpulse-mark.svg").getroot()
+
+# A complete .iconset: every 1x size plus its @2x retina counterpart. iconutil
+# uses these to emit the full ICNS table (icp4/icp5/icp6 for 16/32/64pt, plus
+# ic07..ic14). Feeding Pillow's image.save(".icns") a single 1024px image omits
+# the small entries, so Finder falls back to a generic icon for the .app file.
+ICONSET = {
+    "icon_16x16.png": 16,
+    "icon_16x16@2x.png": 32,
+    "icon_32x32.png": 32,
+    "icon_32x32@2x.png": 64,
+    "icon_128x128.png": 128,
+    "icon_128x128@2x.png": 256,
+    "icon_256x256.png": 256,
+    "icon_256x256@2x.png": 512,
+    "icon_512x512.png": 512,
+    "icon_512x512@2x.png": 1024,
+}
 
 
 def render(work, cli, platform=None, light=False):
@@ -55,6 +72,19 @@ def save_png(image, size, path):
     image.resize((size, size), lanczos).save(path, optimize=True)
 
 
+def save_icns(image, path):
+    """Build a complete ICNS with Apple's iconutil from a full .iconset.
+
+    Pillow has no ICNS encoder, so image.save(path) cannot produce this file.
+    """
+    with TemporaryDirectory(prefix="deskpulse-iconset-") as temporary:
+        iconset = Path(temporary) / "deskpulse.iconset"
+        iconset.mkdir()
+        for name, size in ICONSET.items():
+            save_png(image, size, iconset / name)
+        run(["iconutil", "-c", "icns", str(iconset), "-o", str(path)], check=True)
+
+
 def main():
     cli = ROOT / "node_modules/.bin/tauri"
     with TemporaryDirectory(prefix="deskpulse-icons-") as temporary:
@@ -70,7 +100,7 @@ def main():
     save_png(windows, 32, NATIVE / "tray-windows.png")
     save_png(windows_light, 64, NATIVE / "icon-windows-light.png")
     save_png(template, 36, NATIVE / "tray.png")
-    mac.save(NATIVE / "icon.icns")
+    save_icns(mac, NATIVE / "icon.icns")
     windows.save(NATIVE / "icon.ico", sizes=[(s, s) for s in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
     save_png(mac, 120, WEBVIEW / "deskpulse-mac.png")
     save_png(mac_light, 120, WEBVIEW / "deskpulse-mac-light.png")
