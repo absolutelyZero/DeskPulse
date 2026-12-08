@@ -4,6 +4,7 @@
   "windows": ["main"],
   "permissions": [
     "dialog:allow-open",
+    "core:event:allow-listen",
     "core:resources:allow-close",
     "process:allow-restart",
     "updater:allow-check",

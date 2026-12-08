@@ -83,6 +83,8 @@ Tauri 开发与打包钩子通过 `scripts/prepare-device-hub.mjs` 自动准备�
 
 `scripts/tauri-local.sh` 仅在使用 macOS 10.x SDK 的 Intel Mac 上启用兼容编译器和链接器。本地框架桩文件位于已忽略的 `.local-sdk/`。在这类机器上，通过 npm 脚本运行构建，让 Rust 链接和 Objective-C 编译都使用兼容工具链。应用声明的最低 macOS 版本见 `src-tauri/tauri.conf.json`。
 
+`.cargo/config.toml` 的 `[env] MACOSX_DEPLOYMENT_TARGET = "12.3"` 不要删除。`tauri dev` 不读取 `bundle.macOS.minimumSystemVersion`，缺少该变量时 C／Objective-C 会跟随本机 SDK 的部署目标（例如 SDK 15.x 用 `-mmacosx-version-min=15.2`），使 `src-tauri/native/capture.m` 里的 `CGDisplayCreateImage` 被判为在 macOS 15 已废弃不可用，`npm run dev` 直接编译失败。该值需与 `src-tauri/tauri.conf.json` 的最低版本保持一致。
+
 ## 验证改动
 
 - 修改前端后，运行类型检查和 Vite 构建。
