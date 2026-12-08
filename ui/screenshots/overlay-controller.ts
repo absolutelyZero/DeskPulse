@@ -409,8 +409,8 @@ export function mountOverlay(root: HTMLElement): () => void {
     }
     if (!selection) return;
     if (key === 'enter' && !(event.target as HTMLElement).closest('button')) { event.preventDefault(); element('copy').click(); return; }
-    if (event.metaKey && key === 'z') { event.preventDefault(); undo(event.shiftKey); return; }
-    if (event.metaKey && (key === 'c' || key === 's')) {
+    if ((event.metaKey || event.ctrlKey) && key === 'z') { event.preventDefault(); undo(event.shiftKey); return; }
+    if ((event.metaKey || event.ctrlKey) && (key === 'c' || key === 's')) {
       event.preventDefault();
       element(key === 'c' ? 'copy' : 'save').click();
       return;

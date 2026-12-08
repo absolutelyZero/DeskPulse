@@ -20,6 +20,27 @@
         "resizable": false,
         "skipTaskbar": true,
         "alwaysOnTop": true
+      },
+      {
+        "label": "capture",
+        "title": "桌面脉搏 截图",
+        "url": "screenshots/capture.html",
+        "width": 960,
+        "height": 710,
+        "minWidth": 660,
+        "minHeight": 460,
+        "visible": false
+      },
+      {
+        "label": "capture-overlay",
+        "title": "桌面脉搏 区域截图",
+        "url": "screenshots/overlay.html",
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "focus": false
       }
     ]
   },

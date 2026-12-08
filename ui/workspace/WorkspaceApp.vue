@@ -258,6 +258,7 @@ async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
 }
 
 const nativeTools = ref(false);
+const captureTools = ref(false);
 const themeDialog = ref<InstanceType<typeof ThemeDialog>>();
 
 const openDashboard = () => switchPage('dashboard');
@@ -265,6 +266,7 @@ let observer: ResizeObserver;
 onMounted(() => {
   syncNativeTheme(readTheme());
   void invoke<boolean>('has_native_tools').then(value => { nativeTools.value = value; }).catch(() => {});
+  void invoke<boolean>('has_capture_tools').then(value => { captureTools.value = value; }).catch(() => {});
   window.addEventListener('disklens-open-status', openDashboard);
   observer = new ResizeObserver(() => {
     mapWidth.value = map.value?.clientWidth || 0;
@@ -300,7 +302,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
     <div class="main-header-actions">
       <UpdateDialog :disabled="busy" />
       <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.open()">主题</button>
-      <button v-if="nativeTools" id="capture-open" title="框选当前画面 · ⌘⇧X" @click="command('start_capture_overlay', { delayed: false })">截图</button>
+      <button v-if="captureTools" id="capture-open" title="框选当前画面" @click="command('start_capture_overlay', { delayed: false })">截图</button>
       <button v-show="diskVisible" id="choose" class="primary" :disabled="busy" @click="choose">选择文件夹…</button>
     </div>
   </header>

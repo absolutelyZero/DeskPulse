@@ -52,7 +52,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
     node('empty-capture').hidden = !!base;
     node('undo').disabled = busy || !actions.length;
     node('redo').disabled = busy || !undone.length;
-    for (const id of ['ocr', 'pin', 'copy', 'save'] as const) node(id).disabled = busy || !base;
+    for (const id of ['ocr', 'pin', 'copy', 'save'] as const) node(id).disabled = busy || !base || (id === 'ocr' && navigator.userAgent.includes('Windows'));
     const scroll = node('combine').value === 'scroll';
     node('set-region').hidden = !scroll || !!regionReference;
     node('next-frame').hidden = !scroll || !region || !!regionReference;
@@ -61,7 +61,8 @@ export function mountWorkbench(root: HTMLElement): () => void {
     node('apply-overlap').disabled = busy || !node('overlap').value || !node('overlap').checkValidity();
     for (const id of ['set-region', 'next-frame', 'cancel-region'] as const) node(id).disabled = busy;
     node('combine').disabled = busy || !!regionReference;
-    for (const button of root.querySelectorAll<HTMLButtonElement>('[data-capture], #import')) button.disabled = busy || !!regionReference;
+    for (const button of root.querySelectorAll<HTMLButtonElement>('[data-capture], #import'))
+      button.disabled = busy || !!regionReference || (navigator.userAgent.includes('Windows') && button.dataset.capture === 'area' && node('combine').value !== 'replace');
     if (regionReference) {
       for (const id of ['ocr', 'pin', 'copy', 'save', 'undo', 'redo'] as const) node(id).disabled = true;
     }
@@ -185,7 +186,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
   };
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && regionReference) { restoreBeforeRegion(); return; }
-    if (!event.metaKey || root.querySelector('dialog[open]') || event.target instanceof HTMLInputElement) return;
+    if (!(event.metaKey || event.ctrlKey) || root.querySelector('dialog[open]') || event.target instanceof HTMLInputElement) return;
     const key = event.key.toLowerCase();
     if (key === 'z') {
       event.preventDefault();
@@ -371,7 +372,7 @@ export function mountWorkbench(root: HTMLElement): () => void {
         status('可继续编辑或开始新截图');
         return;
       }
-      status('正在截图…');
+      status(navigator.userAgent.includes('Windows') && mode === 'window' ? '三秒内切换到目标窗口…' : '正在截图…');
       const bytes = await call<ArrayBuffer>('capture_screen', { mode: mode === 'system-area' ? 'area' : mode, delayed });
       await acceptBytes(bytes, node('combine').value);
     });
@@ -486,7 +487,8 @@ export function mountWorkbench(root: HTMLElement): () => void {
   window.addEventListener('disklens-capture-ready', takePending, { signal: listeners.signal });
   takePending();
   call<boolean>('capture_shortcut').then(available => {
-    node('shortcut').textContent = available ? '⌘⇧X 快速区域截图' : '快捷键不可用，可从菜单栏进入截图';
+    node('shortcut').textContent = available ? '⌘⇧X 快速区域截图' : navigator.userAgent.includes('Windows')
+      ? '可从主窗口或系统托盘开始截图' : '快捷键不可用，可从菜单栏进入截图';
   }).catch(error => status(String(error)));
   controls();
   return () => listeners.abort();

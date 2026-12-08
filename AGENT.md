@@ -31,7 +31,7 @@
 
 先用 `rustup target add <目标>` 安装 Rust 目标，再运行 `npm run build -- --target <目标>`。macOS 双架构包需要同时安装两个 Darwin 目标，并使用支持 arm64 的 Xcode SDK。Windows 打包需要相应架构的 MSVC C++ 工具和 Windows SDK，运行需要 WebView2。Windows 构建覆盖使用 `src-tauri/tauri.windows.conf.json`。
 
-Windows 构建提供磁盘分析、系统状态和天气。原生截图、OCR、截图快捷键、应用缓存清理及 macOS 专用硬件指标仅在 macOS 提供。新增原生依赖时按目标平台隔离编译和命令注册。
+Windows 构建提供磁盘分析、系统状态、天气以及主屏区域、当前窗口和主屏截图，支持标注、复制、保存和贴图。OCR、全局截图快捷键、应用缓存清理及 macOS 专用硬件指标仅在 macOS 提供。新增原生依赖时按目标平台隔离编译和命令注册。
 
 `.github/workflows/desktop-build.yml` 可手动运行，也可由 `v*` 标签触发。它使用现有 Tauri 构建入口和 sidecar 钩子生成 macOS 通用 DMG、Windows x64 与 ARM64 NSIS 安装程序，并验证主程序及 sidecar 的架构。工作流从 `src-tauri/target/<目标>/release/bundle/` 上传安装包到 Actions Artifacts。
 

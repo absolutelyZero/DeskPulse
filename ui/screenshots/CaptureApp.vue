@@ -4,6 +4,7 @@ import { mountWorkbench } from './capture-controller';
 import './capture.css';
 
 const surface = ref<HTMLElement>();
+const windows = navigator.userAgent.includes('Windows');
 let dispose: (() => void) | undefined;
 onMounted(() => {
   if (surface.value) dispose = mountWorkbench(surface.value);
@@ -17,7 +18,7 @@ onBeforeUnmount(() => dispose?.());
         <div><h1>截图工作台</h1><p id="shortcut"></p></div>
         <div class="capture-actions">
           <button class="primary" data-capture="area">区域</button>
-          <button data-capture="system-area">系统框选</button>
+          <button v-if="!windows" data-capture="system-area">系统框选</button>
           <button data-capture="window">窗口</button>
           <button data-capture="display">主屏幕</button>
           <button id="import">导入图片…</button>
@@ -65,10 +66,10 @@ onBeforeUnmount(() => dispose?.());
       </div>
       <footer class="capture-footer">
         <p id="capture-status" role="status">选择一种截图方式</p>
-        <button id="ocr" disabled>识别文字</button>
+        <button id="ocr" :hidden="windows" disabled>识别文字</button>
         <button id="pin" disabled>置顶贴图</button>
-        <button id="copy" title="复制图片 ⌘C" disabled>复制图片</button>
-        <button id="save" title="保存 PNG ⌘S" class="primary" disabled>保存 PNG…</button>
+        <button id="copy" :title="windows ? '复制图片 Ctrl+C' : '复制图片 ⌘C'" disabled>复制图片</button>
+        <button id="save" :title="windows ? '保存 PNG Ctrl+S' : '保存 PNG ⌘S'" class="primary" disabled>保存 PNG…</button>
       </footer>
       <dialog id="text-dialog">
         <form method="dialog">

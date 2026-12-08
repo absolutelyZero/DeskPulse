@@ -4,6 +4,7 @@ import { mountOverlay } from './overlay-controller';
 import './overlay.css';
 
 const surface = ref<HTMLElement>();
+const windows = navigator.userAgent.includes('Windows');
 let dispose: (() => void) | undefined;
 onMounted(() => {
   if (surface.value) dispose = mountOverlay(surface.value);
@@ -48,12 +49,12 @@ onBeforeUnmount(() => dispose?.());
         </div>
         <div class="tools-row outputs" role="group" aria-label="截图输出">
           <button id="dismiss" title="取消 Esc">取消</button>
-          <button id="ocr">识别</button>
+          <button id="ocr" :hidden="windows">识别</button>
           <button id="edit">继续编辑</button>
           <button id="scroll">长图</button>
           <button id="pin">贴图</button>
-          <button id="save" title="保存 PNG ⌘S">保存</button>
-          <button id="copy" class="primary" title="复制 Enter、⌘C 或双击">复制</button>
+          <button id="save" :title="windows ? '保存 PNG Ctrl+S' : '保存 PNG ⌘S'">保存</button>
+          <button id="copy" class="primary" :title="windows ? '复制 Enter、Ctrl+C 或双击' : '复制 Enter、⌘C 或双击'">复制</button>
         </div>
       </div>
       <dialog id="annotation">
