@@ -8,28 +8,39 @@ const props = defineProps<{ active: boolean }>();
 const cacheKey = 'disklens-weather';
 const ttl = 10 * 60 * 1000;
 const fallbackTtl = 6 * 60 * 60 * 1000;
-interface CachedWeather { city?: City; data?: Forecast; saved?: number }
+interface WeatherEntry { city: City; data?: Forecast; saved: number }
+interface CachedWeather { city?: City; data?: Forecast; saved?: number; entries?: WeatherEntry[]; selected?: string }
 let stored: CachedWeather = {};
 try { stored = JSON.parse(localStorage.getItem(cacheKey) || '{}') || {}; }
 catch { /* Session starts with an empty cache. */ }
-if (!stored.data?.current?.time || !stored.data?.hourly?.time || !stored.data?.daily?.time) stored.data = undefined;
-const city = shallowRef<City>(stored.city);
-const forecast = shallowRef<Forecast>(stored.data);
-const saved = ref(stored.saved || 0);
-const query = ref(city.value?.name || '');
+const cityKey = (city: City) => `${city.latitude},${city.longitude}`;
+const validForecast = (data?: Forecast) => data?.current?.time && data?.hourly?.time && data?.daily?.time ? data : undefined;
+const initialEntries = Array.isArray(stored.entries) ? stored.entries : stored.city ? [{ city: stored.city, data: stored.data, saved: stored.saved || 0 }] : [];
+const entries = shallowRef<WeatherEntry[]>(initialEntries.filter(entry => entry?.city && Number.isFinite(entry.city.latitude) && Number.isFinite(entry.city.longitude))
+  .map(entry => ({ city: entry.city, data: validForecast(entry.data), saved: entry.saved || 0 })));
+const selected = ref(entries.value.some(entry => cityKey(entry.city) === stored.selected) ? stored.selected! : entries.value[0] ? cityKey(entries.value[0].city) : '');
+const currentEntry = computed(() => entries.value.find(entry => cityKey(entry.city) === selected.value));
+const city = computed(() => currentEntry.value?.city);
+const forecast = computed(() => currentEntry.value?.data);
+const saved = computed(() => currentEntry.value?.saved || 0);
+const query = ref('');
+const adding = ref(entries.value.length === 0);
 const cities = shallowRef<City[]>([]);
 const resultsMessage = ref('');
 const loading = ref(false);
 const interval = () => forecast.value?.provider === 'MET Norway' ? fallbackTtl : ttl;
 function timeLabel(data: Forecast): string { return '城市当地时间 ' + data.current.time.replace('T', ' '); }
-const message = ref(forecast.value ? timeLabel(forecast.value) +
-  (Date.now() - saved.value >= interval() ? ' · 上次预报' : '') : '搜索城市以查看天气预报');
+function entryMessage(): string {
+  return forecast.value ? timeLabel(forecast.value) +
+    (Date.now() - saved.value >= interval() ? ' · 上次预报' : '') : city.value ? '正在获取天气…' : '搜索城市以查看天气预报';
+}
+const message = ref(entryMessage());
 let requestId = 0;
 let searchId = 0;
 let timer = 0;
 
 function store(): void {
-  try { localStorage.setItem(cacheKey, JSON.stringify({ city: city.value, data: forecast.value, saved: saved.value })); }
+  try { localStorage.setItem(cacheKey, JSON.stringify({ entries: entries.value, selected: selected.value })); }
   catch { /* An unavailable cache does not prevent a live request. */ }
 }
 const number = (value: number, suffix = '', precision = 0) => Number.isFinite(value)
@@ -89,6 +100,7 @@ async function refresh(force = false): Promise<void> {
   if (!city.value || !props.active || (loading.value && !force)) return;
   if (forecast.value && !force && Date.now() - saved.value < interval()) return;
   const version = ++requestId;
+  const key = selected.value;
   loading.value = true;
   message.value = forecast.value ? '正在更新天气…' : '正在获取天气…';
   try {
@@ -104,8 +116,7 @@ async function refresh(force = false): Promise<void> {
     }
     const data = normalizeForecast(payload, timezone);
     if (version !== requestId) return;
-    forecast.value = data;
-    saved.value = Date.now();
+    entries.value = entries.value.map(entry => cityKey(entry.city) === key ? { ...entry, data, saved: Date.now() } : entry);
     message.value = timeLabel(data);
     store();
   } catch (reason) {
@@ -116,14 +127,36 @@ async function refresh(force = false): Promise<void> {
 }
 
 function select(next: City): void {
-  city.value = next;
-  query.value = next.name;
+  searchId++;
+  const key = cityKey(next);
+  if (!entries.value.some(entry => cityKey(entry.city) === key)) entries.value = [...entries.value, { city: next, saved: 0 }];
+  choose(key);
+  adding.value = false;
+  query.value = '';
   cities.value = [];
   resultsMessage.value = '';
-  saved.value = 0;
-  forecast.value = undefined;
+}
+
+function choose(key: string): void {
+  if (selected.value !== key) {
+    requestId++;
+    loading.value = false;
+    selected.value = key;
+  }
+  message.value = entryMessage();
   store();
-  void refresh(true);
+  void refresh();
+}
+
+function remove(key: string): void {
+  requestId++;
+  loading.value = false;
+  entries.value = entries.value.filter(entry => cityKey(entry.city) !== key);
+  if (selected.value === key) selected.value = entries.value[0] ? cityKey(entries.value[0].city) : '';
+  if (!entries.value.length) adding.value = true;
+  message.value = entryMessage();
+  store();
+  void refresh();
 }
 
 async function search(): Promise<void> {
@@ -147,6 +180,7 @@ watch(() => props.active, visible => { if (visible) void refresh(); });
 onMounted(() => {
   window.addEventListener('focus', refreshFocused);
   timer = window.setInterval(refreshFocused, ttl);
+  if (props.active) void refresh();
 });
 onBeforeUnmount(() => {
   requestId++;
@@ -158,16 +192,26 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-show="active" id="weather-panel">
-    <form id="city-form" class="city-form" @submit.prevent="search">
+    <div v-if="entries.length" class="weather-list" aria-label="已添加城市">
+      <div v-for="entry in entries" :key="cityKey(entry.city)" class="weather-list-item">
+        <button type="button" class="weather-list-select" :aria-pressed="selected === cityKey(entry.city)" @click="choose(cityKey(entry.city))">
+          <span>{{ entry.city.name }}</span><small>{{ entry.data ? number(entry.data.current.temperature_2m, '°', 1) : '—' }}</small>
+        </button>
+        <button type="button" class="weather-list-remove" :aria-label="`删除${entry.city.name}`" :title="`删除${entry.city.name}`" @click="remove(cityKey(entry.city))">×</button>
+      </div>
+      <button type="button" class="weather-add" :aria-expanded="adding" @click="adding = !adding">{{ adding ? '收起' : '+ 添加城市' }}</button>
+    </div>
+    <form v-if="adding" id="city-form" class="city-form" @submit.prevent="search">
       <input id="city-query" v-model="query" type="search" maxlength="80" placeholder="搜索城市，如上海" aria-label="城市名称" required>
       <button id="city-search" type="submit">搜索</button>
-      <button v-show="city" id="weather-refresh" type="button" :disabled="loading" aria-label="刷新天气" title="刷新天气" @click="refresh(true)">↻</button>
     </form>
-    <div id="cities" aria-label="搜索结果">
+    <div v-if="adding" id="cities" aria-label="搜索结果">
       <p v-if="resultsMessage">{{ resultsMessage }}</p>
       <button v-for="item in cities" :key="item.latitude + ',' + item.longitude" type="button" @click="select(item)">{{ [...new Set([item.name, item.region, item.country].filter(Boolean))].join(' · ') }}</button>
     </div>
-    <p id="weather-message" class="monitor-footer" role="status">{{ message }}</p>
+    <div v-if="city" class="weather-status"><p id="weather-message" class="monitor-footer" role="status">{{ message }}</p>
+      <button id="weather-refresh" type="button" :disabled="loading" aria-label="刷新天气" title="刷新天气" @click="refresh(true)">↻</button></div>
+    <p v-else id="weather-message" class="monitor-footer" role="status">{{ message }}</p>
     <div v-if="view" id="forecast">
       <article class="weather-hero">
         <div class="weather-heading"><div><h2>{{ city?.name }}</h2><p>{{ view.symbol[1] }}</p></div>
