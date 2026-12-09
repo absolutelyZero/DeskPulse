@@ -1,6 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod capture;
 mod device_hub;
 mod scan;
@@ -371,6 +371,11 @@ fn has_native_tools() -> bool {
 }
 
 #[tauri::command]
+fn has_capture_tools() -> bool {
+    cfg!(any(target_os = "macos", windows))
+}
+
+#[tauri::command]
 fn set_app_theme(app: AppHandle, preference: &str, dark: bool) -> Result<(), String> {
     let theme = match preference {
         "system" => None,
@@ -393,6 +398,7 @@ macro_rules! handler {
             device_hub::hub_share_control,
             device_hub::hub_offer_files,
             has_native_tools,
+            has_capture_tools,
             set_app_theme,
             scan_folder,
             scan_progress,
@@ -419,20 +425,20 @@ fn main() {
         .manage(Arc::new(Mutex::new(status::Sampler::default())))
         .setup(|app| {
             status::setup(app.handle())?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             capture::setup(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
             status::window_event(window, event);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             capture::drop_pin(window, event);
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let builder = builder
         .manage(capture::CaptureState::default())
         .invoke_handler(handler![
@@ -454,8 +460,6 @@ fn main() {
             capture::pin_capture,
             capture::take_pin
         ]);
-    #[cfg(windows)]
-    let builder = builder.invoke_handler(handler![]);
 
     builder
         .run(tauri::generate_context!())

@@ -409,16 +409,13 @@ pub fn set_brand_theme(app: &AppHandle, dark: bool) -> Result<(), String> {
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开 桌面脉搏", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 桌面脉搏", true, None::<&str>)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let capture = MenuItem::with_id(app, "capture", "截图工作台", true, None::<&str>)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let quick = MenuItem::with_id(app, "quick-capture", "区域截图", true, None::<&str>)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let delayed = MenuItem::with_id(app, "menu-capture", "延时截图 · 3 秒", true, None::<&str>)?;
-    #[cfg(target_os = "macos")]
     let menu = Menu::with_items(app, &[&open, &capture, &quick, &delayed, &quit])?;
-    #[cfg(windows)]
-    let menu = Menu::with_items(app, &[&open, &quit])?;
     let tray = TrayIconBuilder::with_id("status");
     #[cfg(target_os = "macos")]
     let tray = tray.icon_templated(Image::from_bytes(include_bytes!("../../icons/tray.png"))?);
@@ -433,13 +430,13 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             "open" => {
                 let _ = open_main(app.clone());
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             "capture" => {
                 let _ = crate::capture::open_capture(app.clone());
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             "quick-capture" => crate::capture::quick_capture(app.clone(), false),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             "menu-capture" => crate::capture::quick_capture(app.clone(), true),
             "quit" => app.exit(0),
             _ => {}

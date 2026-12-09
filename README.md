@@ -101,4 +101,4 @@ npm run build
 
 GitHub Actions 产物使用 Tauri 配置中的版本号。macOS 应用使用 ad hoc 签名。Apple 公证和 Windows 发布者签名需另行配置。
 
-Windows 版提供磁盘分析、系统状态和天气。原生截图、OCR、截图快捷键和应用缓存清理目前由 macOS 版提供。构建依赖、产物目录与 CI 矩阵见 [AGENT.md](AGENT.md#跨平台打包)。
+Windows 版提供磁盘分析、系统状态、天气以及主屏区域、当前窗口和主屏截图。截图可标注、复制、保存和置顶贴图；OCR、全局截图快捷键和应用缓存清理目前仅由 macOS 版提供。构建依赖、产物目录与 CI 矩阵见 [AGENT.md](AGENT.md#跨平台打包)。

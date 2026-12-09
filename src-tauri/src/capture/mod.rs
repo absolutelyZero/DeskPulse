@@ -1,14 +1,18 @@
 use std::{
     collections::HashMap,
-    ffi::{c_char, c_void, CStr, CString},
     fs,
-    os::unix::ffi::OsStrExt,
-    process::Command,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex, OnceLock,
+        Mutex,
     },
     time::Duration,
+};
+#[cfg(target_os = "macos")]
+use std::{
+    ffi::{c_char, c_void, CStr, CString},
+    os::unix::ffi::OsStrExt,
+    process::Command,
+    sync::OnceLock,
 };
 use tauri::{
     ipc::{InvokeBody, Request, Response},
@@ -18,8 +22,13 @@ use tauri_plugin_dialog::DialogExt;
 
 const MAX_BYTES: usize = 75 * 1024 * 1024;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+#[cfg(target_os = "macos")]
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "macos")]
 extern "C" {
     fn dl_recognize_text(bytes: *const u8, length: usize) -> *mut c_char;
     fn dl_free_text(text: *mut c_char);
@@ -107,18 +116,24 @@ pub struct Region {
 
 #[tauri::command]
 pub fn capture_display_size() -> Region {
-    let mut region = Region {
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-    };
-    unsafe {
-        dl_capture_screen_size(&mut region.width, &mut region.height);
+    #[cfg(windows)]
+    return windows::display_size();
+    #[cfg(target_os = "macos")]
+    {
+        let mut region = Region {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        unsafe {
+            dl_capture_screen_size(&mut region.width, &mut region.height);
+        }
+        region
     }
-    region
 }
 
+#[cfg(target_os = "macos")]
 fn read_screen(mode: &str, delayed: bool, region: Option<Region>) -> ImageResult {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = directory.path().join("capture.png");
@@ -172,6 +187,11 @@ fn read_screen(mode: &str, delayed: bool, region: Option<Region>) -> ImageResult
     read_capture_png(&path)
 }
 
+#[cfg(windows)]
+fn read_screen(mode: &str, delayed: bool, region: Option<Region>) -> ImageResult {
+    windows::read_screen(mode, delayed, region)
+}
+
 fn read_capture_png(path: &std::path::Path) -> ImageResult {
     let size = fs::metadata(path).map_err(|error| error.to_string())?.len();
     if size > MAX_BYTES as u64 {
@@ -207,15 +227,16 @@ fn snapshot_overlay(mode: OverlayCapture) -> ImageResult {
     if !pause.is_zero() {
         std::thread::sleep(pause);
     }
-    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let path = directory.path().join("display.png");
-    let native_path =
-        CString::new(path.as_os_str().as_bytes()).map_err(|error| error.to_string())?;
-    if unsafe { dl_write_display_png(native_path.as_ptr()) } {
-        return read_capture_png(&path);
+    #[cfg(target_os = "macos")]
+    {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let path = directory.path().join("display.png");
+        let native_path =
+            CString::new(path.as_os_str().as_bytes()).map_err(|error| error.to_string())?;
+        if unsafe { dl_write_display_png(native_path.as_ptr()) } {
+            return read_capture_png(&path);
+        }
     }
-
-    // Let the system screenshot service present its normal permission handling.
     read_screen("display", false, None)
 }
 
@@ -337,23 +358,36 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
             .map_err(|error| error.to_string())?;
         *state.overlay.lock().map_err(|error| error.to_string())? = Some(bytes);
         state.restore_editor.store(restore, Ordering::Relaxed);
-        let (send, receive) = tauri::async_runtime::channel(1);
-        let app_window = window.clone();
-        window
-            .run_on_main_thread(move || {
-                let result = (|| {
-                    unsafe {
-                        dl_prepare_capture_overlay(app_window.ns_window()?);
-                    }
-                    app_window.show()?;
-                    app_window.set_focus()?;
-                    app_window.eval("window.dispatchEvent(new Event('disklens-overlay-ready'))")
-                })();
-                let _ = send.try_send(result);
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(receive)
+        #[cfg(target_os = "macos")]
+        {
+            let (send, receive) = tauri::async_runtime::channel(1);
+            let app_window = window.clone();
+            window
+                .run_on_main_thread(move || {
+                    let result = (|| {
+                        unsafe {
+                            dl_prepare_capture_overlay(app_window.ns_window()?);
+                        }
+                        app_window.show()?;
+                        app_window.set_focus()?;
+                        app_window.eval("window.dispatchEvent(new Event('disklens-overlay-ready'))")
+                    })();
+                    let _ = send.try_send(result);
+                })
+                .map_err(|error| error.to_string())?;
+            Ok(receive)
+        }
+        #[cfg(windows)]
+        {
+            window.show().map_err(|error| error.to_string())?;
+            window.set_focus().map_err(|error| error.to_string())?;
+            window
+                .eval("window.dispatchEvent(new Event('disklens-overlay-ready'))")
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        }
     });
+    #[cfg(target_os = "macos")]
     let result = match shown {
         Ok(mut receive) => receive
             .recv()
@@ -362,6 +396,8 @@ async fn select_on_screen(app: AppHandle, mode: OverlayCapture) -> Result<(), St
             .and_then(|result| result.map_err(|error| error.to_string())),
         Err(error) => Err(error),
     };
+    #[cfg(windows)]
+    let result = shown;
     if result.is_err() {
         let _ = window.hide();
         if let Ok(mut pending) = state.overlay.lock() {
@@ -487,6 +523,7 @@ pub fn quick_capture(app: AppHandle, delayed: bool) {
     });
 }
 
+#[cfg(target_os = "macos")]
 extern "C" fn shortcut_capture() {
     if let Some(app) = APP.get() {
         quick_capture(app.clone(), false);
@@ -494,11 +531,18 @@ extern "C" fn shortcut_capture() {
 }
 
 pub fn setup(app: &AppHandle) {
-    let _ = APP.set(app.clone());
-    let registered = unsafe { dl_register_capture_hotkey(shortcut_capture) };
-    app.state::<CaptureState>()
-        .shortcut
-        .store(registered, Ordering::Relaxed);
+    #[cfg(windows)]
+    {
+        let _ = app;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = APP.set(app.clone());
+        let registered = unsafe { dl_register_capture_hotkey(shortcut_capture) };
+        app.state::<CaptureState>()
+            .shortcut
+            .store(registered, Ordering::Relaxed);
+    }
 }
 
 #[tauri::command]
@@ -520,28 +564,46 @@ pub fn take_capture(state: State<'_, CaptureState>) -> Result<Response, String> 
 #[tauri::command]
 pub async fn recognize_capture(request: Request<'_>) -> Result<String, String> {
     let bytes = image_from_request(&request)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let text = unsafe { dl_recognize_text(bytes.as_ptr(), bytes.len()) };
-        if text.is_null() {
-            return Err("系统文字识别未完成".into());
-        }
-        let result = unsafe { CStr::from_ptr(text) }
-            .to_string_lossy()
-            .into_owned();
-        unsafe { dl_free_text(text) };
-        Ok(result)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    #[cfg(windows)]
+    {
+        let _ = bytes;
+        return Err("Windows 文字识别暂不可用".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let text = unsafe { dl_recognize_text(bytes.as_ptr(), bytes.len()) };
+            if text.is_null() {
+                return Err("系统文字识别未完成".into());
+            }
+            let result = unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { dl_free_text(text) };
+            Ok(result)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
 }
 
 #[tauri::command]
 pub async fn copy_capture(app: AppHandle, request: Request<'_>) -> Result<(), String> {
     let bytes = image_from_request(&request)?;
-    copy_on_main(app, move || unsafe {
-        dl_copy_image(bytes.as_ptr(), bytes.len())
-    })
-    .await
+    #[cfg(windows)]
+    {
+        let _ = app;
+        return tauri::async_runtime::spawn_blocking(move || windows::copy_image(&bytes))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        copy_on_main(app, move || unsafe {
+            dl_copy_image(bytes.as_ptr(), bytes.len())
+        })
+        .await
+    }
 }
 
 #[tauri::command]
@@ -549,12 +611,23 @@ pub async fn copy_recognized_text(app: AppHandle, text: String) -> Result<(), St
     if text.len() > 512 * 1024 {
         return Err("文字内容过长".into());
     }
-    copy_on_main(app, move || unsafe {
-        dl_copy_text(text.as_ptr(), text.len())
-    })
-    .await
+    #[cfg(windows)]
+    {
+        let _ = app;
+        return tauri::async_runtime::spawn_blocking(move || windows::copy_text(&text))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        copy_on_main(app, move || unsafe {
+            dl_copy_text(text.as_ptr(), text.len())
+        })
+        .await
+    }
 }
 
+#[cfg(target_os = "macos")]
 async fn copy_on_main(
     app: AppHandle,
     action: impl FnOnce() -> bool + Send + 'static,
