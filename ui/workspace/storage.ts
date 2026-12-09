@@ -17,6 +17,21 @@ export interface ScanReport {
   cache_apps?: CacheApp[];
 }
 
+export interface ScanProgress {
+  token: number;
+  directories: number;
+  files: number;
+  bytes: number;
+  current: string;
+  elapsed_ms: number;
+}
+
+export interface ScanFinished {
+  token: number;
+  outcome: 'completed' | 'cancelled' | 'failed';
+  message?: string;
+}
+
 export interface BatchCleanupResult {
   moved: string[];
   skipped: { path: string; reason: string }[];

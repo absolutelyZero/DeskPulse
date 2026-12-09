@@ -6,16 +6,34 @@ import ThemeDialog from './ThemeDialog.vue';
 import UpdateDialog from './UpdateDialog.vue';
 import TransferPage from './transfer/TransferPage.vue';
 import BrandMark from '../shared/BrandMark.vue';
-import { size } from '../shared/format';
+import { number, size } from '../shared/format';
 import { readTheme, syncNativeTheme } from '../shared/theme';
-import { errorText, invoke } from '../shared/tauri';
-import { buildTreemap, cacheBlockReason, totalOf, type BatchCleanupResult, type CacheApp, type Entry, type ScanReport } from './storage';
+import { errorText, invoke, listen, type UnlistenFn } from '../shared/tauri';
+import { buildTreemap, cacheBlockReason, totalOf, type BatchCleanupResult, type CacheApp, type Entry,
+  type ScanFinished, type ScanProgress, type ScanReport } from './storage';
 
 type Page = 'disk' | 'caches' | 'dashboard' | 'transfer';
 const page = ref<Page>('disk');
-const operation = ref<'scan' | 'trash' | null>(null);
+/** 只表示本地清理操作；扫描状态单独维护，长任务不再锁住导航。 */
+const operation = ref<'trash' | null>(null);
 const busy = computed(() => operation.value !== null);
 const cancelling = ref(false);
+const scanning = ref(false);
+const scanToken = ref(0);
+const scanDirectories = ref(0);
+const scanFiles = ref(0);
+const scanBytes = ref(0);
+const scanCurrent = ref('');
+const scanElapsed = ref(0);
+const scanOutcome = ref<ScanFinished['outcome'] | null>(null);
+const finishedToken = ref(0);
+const relatedBusy = ref(false);
+/** 当前运行的扫描是否就是本页展示的那一类；磁盘页不显示缓存扫描的进度，反之亦然。 */
+const scanMatchesPage = computed(() => scanWasCache.value === cached.value);
+/** 运行指示挂在所属页面的导航项上：磁盘扫描点亮「磁盘分析」，缓存扫描点亮「应用清理」。 */
+const scanNav = computed<Page | null>(() => scanning.value ? (scanWasCache.value ? 'caches' : 'disk') : null);
+/** 磁盘页控件是否禁用：清理、相关缓存预览或扫描正在进行。 */
+const diskBusy = computed(() => busy.value || relatedBusy.value || scanning.value);
 const hasScan = ref(false);
 const location = ref<string | null>(null);
 const status = ref('可双击文件夹进入下一层');
@@ -30,9 +48,15 @@ const aggregateSelected = ref(false);
 const cached = computed(() => page.value === 'caches');
 const diskVisible = computed(() => page.value === 'disk' || page.value === 'caches');
 const scanWasCache = ref(false);
-const rows = computed(() => scanWasCache.value && filter.value
-  ? allRows.value.filter(row => row.app === filter.value) : allRows.value);
-const filters = computed(() => [{ name: '', candidates: allRows.value.length }, ...apps.value]);
+const rows = computed(() => {
+  // 磁盘扫描的目录结果不在应用清理页展示，否则会被当成可清理的缓存。
+  if (cached.value && !scanWasCache.value) return [];
+  return scanWasCache.value && filter.value
+    ? allRows.value.filter(row => row.app === filter.value) : allRows.value;
+});
+const filters = computed(() => [
+  { name: '', candidates: scanWasCache.value ? allRows.value.length : 0 }, ...apps.value,
+]);
 const total = computed(() => totalOf(rows.value));
 const active = computed(() => rows.value[selected.value]);
 const relatedDirectory = computed(() => page.value === 'disk' && !aggregateSelected.value && active.value?.directory
@@ -55,9 +79,102 @@ const displayed = computed(() => {
   const end = cached.value ? start + pageSize.value : rows.value.length;
   return rows.value.slice(start, end).map((row, offset) => ({ row, index: start + offset }));
 });
-const emptyText = computed(() => error.value || (busy.value ? '正在扫描…' : cached.value
-  ? (filter.value ? filter.value + ' · ' : '') + '未发现可预览的缓存'
-  : !hasScan.value ? '选择文件夹以生成面积图' : '没有可显示的项目'));
+const emptyText = computed(() => {
+  if (error.value) return error.value;
+  // 应用清理页在本次启动还没扫过缓存时，给出显式的开始方式而不是「未发现缓存」。
+  if (cached.value && !scanWasCache.value) {
+    return scanning.value ? '磁盘扫描进行中，结束后点「重新扫描」开始扫描应用缓存' : '点「重新扫描」开始扫描应用缓存';
+  }
+  if (scanning.value) return '正在扫描…';
+  if (!hasScan.value) return '选择文件夹以生成面积图';
+  if (cached.value) return (filter.value ? filter.value + ' · ' : '') + '未发现可预览的缓存';
+  return '没有可显示的项目';
+});
+const scanCounts = computed(() => number(scanDirectories.value) + ' 个目录 · ' +
+  number(scanFiles.value) + ' 个文件 · ' + size(scanBytes.value, 2));
+const scanElapsedText = computed(() => '已用时 ' + Math.round(scanElapsed.value / 1000) + ' 秒');
+
+function resetScanProgress(): void {
+  scanDirectories.value = 0;
+  scanFiles.value = 0;
+  scanBytes.value = 0;
+  scanCurrent.value = '';
+  scanElapsed.value = 0;
+}
+
+/** 应用一次进度快照。计数由后端节流推送，前端不做额外轮询。 */
+function applyProgress(payload: ScanProgress): void {
+  const starting = !scanning.value;
+  scanning.value = true;
+  hasScan.value = true;
+  scanToken.value = payload.token;
+  scanDirectories.value = payload.directories;
+  scanFiles.value = payload.files;
+  scanBytes.value = payload.bytes;
+  scanCurrent.value = payload.current;
+  scanElapsed.value = payload.elapsed_ms;
+  if (starting) status.value = '正在扫描…';
+}
+
+/** 应用终态。同一个 token 只生效一次，避免重复推送把界面状态来回覆盖。 */
+function applyFinished(payload: ScanFinished): void {
+  if (payload.token < finishedToken.value) return;
+  if (payload.token === finishedToken.value && finishedToken.value !== 0) return;
+  finishedToken.value = payload.token;
+  scanToken.value = payload.token;
+  scanOutcome.value = payload.outcome;
+  scanning.value = false;
+  if (payload.outcome === 'cancelled') {
+    error.value = '';
+    status.value = '扫描已取消';
+    return;
+  }
+  if (payload.outcome === 'failed') {
+    error.value = payload.message || '扫描失败';
+    status.value = error.value;
+    return;
+  }
+  if (!allRows.value.length) status.value = '扫描已完成 · 重新扫描可查看结果';
+}
+
+/** 读取后端快照。有扫描在跑时返回 true 并转入观察态，由事件负责收尾。 */
+async function reconcileScan(): Promise<boolean> {
+  try {
+    const snapshot = await invoke<ScanProgress | null>('scan_progress');
+    if (!snapshot) {
+      scanning.value = false;
+      return false;
+    }
+    applyProgress(snapshot);
+    return true;
+  } catch (reason) {
+    status.value = errorText(reason);
+    return false;
+  }
+}
+
+/**
+ * 先订阅再取快照：订阅在前，快照与事件之间不会漏掉终态。
+ * 返回值表示是否已有一个扫描在跑，调用方据此决定要不要发起启动扫描。
+ */
+async function subscribeScan(): Promise<boolean> {
+  try {
+    const [progress, finished] = await Promise.all([
+      listen<ScanProgress>('scan-progress', applyProgress),
+      listen<ScanFinished>('scan-finished', applyFinished),
+    ]);
+    if (unmounted) {
+      progress();
+      finished();
+      return false;
+    }
+    unlisteners.push(progress, finished);
+    return await reconcileScan();
+  } catch (reason) {
+    status.value = errorText(reason);
+    return false;
+  }
+}
 
 function cacheStatus(prefix = ''): void {
   const incomplete = rows.value.filter(row => row.skipped > 0).length;
@@ -67,8 +184,8 @@ function cacheStatus(prefix = ''): void {
 }
 
 async function scan(path: string | null, caches: boolean, prefix = ''): Promise<void> {
-  if (busy.value) return;
-  operation.value = 'scan';
+  // 已有一轮扫描在跑时转为观察，不重复发起；本地状态若已陈旧则继续发起新扫描。
+  if (scanning.value && (await reconcileScan())) return;
   cancelling.value = false;
   hasScan.value = true;
   scanWasCache.value = caches;
@@ -80,6 +197,9 @@ async function scan(path: string | null, caches: boolean, prefix = ''): Promise<
   aggregateSelected.value = false;
   cachePage.value = 0;
   status.value = prefix + '正在扫描…';
+  resetScanProgress();
+  scanOutcome.value = null;
+  scanning.value = true;
   try {
     const report = await invoke<ScanReport>('scan_folder', { path, caches });
     if (cancelling.value) throw new Error('扫描已取消');
@@ -92,10 +212,16 @@ async function scan(path: string | null, caches: boolean, prefix = ''): Promise<
       status.value = prefix + report.rows.length + ' 项' + (skipped ? ' · 跳过 ' + skipped + ' 项' : '');
     }
   } catch (reason) {
+    if (errorText(reason) === 'scan-in-progress') {
+      // 后端已有扫描在运行：转为观察者，由 scan-finished 收尾。
+      status.value = prefix + '正在扫描…';
+      await reconcileScan();
+      return;
+    }
     error.value = cancelling.value ? '扫描已取消' : errorText(reason);
     status.value = prefix + error.value;
+    scanning.value = false;
   } finally {
-    operation.value = null;
     cancelling.value = false;
   }
 }
@@ -107,11 +233,11 @@ function resetDiskHistory(): void {
 }
 
 function switchPage(mode: Page): void {
-  if (mode === 'dashboard' || mode === 'transfer') { page.value = mode; return; }
-  if (busy.value) return;
+  if (mode === page.value) return;
   page.value = mode;
-  resetDiskHistory();
-  void scan(null, mode === 'caches');
+  // 页面切换只改变展示位置，任何情况下都不发起扫描；
+  // 有扫描在后台运行时只补齐可能漏掉的进度。
+  if ((mode === 'disk' || mode === 'caches') && scanning.value) void reconcileScan();
 }
 
 function updateFilter(name: string): void {
@@ -138,9 +264,9 @@ async function select(index: number, aggregate = false): Promise<void> {
 }
 
 async function previewRelated(directory: Entry): Promise<void> {
-  if (busy.value || page.value !== 'disk') return;
+  if (diskBusy.value || page.value !== 'disk') return;
   const previousStatus = status.value;
-  operation.value = 'scan';
+  relatedBusy.value = true;
   cancelling.value = false;
   status.value = '正在查找相关缓存…';
   try {
@@ -154,7 +280,7 @@ async function previewRelated(directory: Entry): Promise<void> {
   } catch (reason) {
     status.value = cancelling.value ? '扫描已取消' : errorText(reason);
   } finally {
-    operation.value = null;
+    relatedBusy.value = false;
     cancelling.value = false;
   }
 }
@@ -187,7 +313,7 @@ async function choose(): Promise<void> {
 
 function enter(index: number): void {
   const row = rows.value[index];
-  if (!row || busy.value) return;
+  if (!row || diskBusy.value) return;
   if (!cached.value && row.directory) {
     if (location.value) history.push(location.value);
     stackDepth.value = history.length;
@@ -202,7 +328,7 @@ function back(): void {
 }
 
 function askTrash(): void {
-  if (!active.value || activeCacheBlock.value || busy.value || !confirmation.value) return;
+  if (!active.value || activeCacheBlock.value || diskBusy.value || !confirmation.value) return;
   confirmed.value = active.value;
   confirmation.value.returnValue = 'cancel';
   confirmation.value.showModal();
@@ -226,7 +352,7 @@ async function finishTrash(): Promise<void> {
 
 async function applyCleanup(paths: string[]): Promise<BatchCleanupResult> {
   const related = page.value === 'disk' && !!relatedScope.value;
-  if (busy.value || (!cached.value && !related)) throw new Error('请先完成应用缓存扫描');
+  if (diskBusy.value || (!cached.value && !related)) throw new Error('请先完成应用缓存扫描');
   operation.value = 'trash';
   status.value = '正在移到废纸篓…';
   try {
@@ -262,10 +388,16 @@ const themeDialog = ref<InstanceType<typeof ThemeDialog>>();
 
 const openDashboard = () => switchPage('dashboard');
 let observer: ResizeObserver;
+let unmounted = false;
+const unlisteners: UnlistenFn[] = [];
 onMounted(() => {
   syncNativeTheme(readTheme());
   void invoke<boolean>('has_native_tools').then(value => { nativeTools.value = value; }).catch(() => {});
   window.addEventListener('disklens-open-status', openDashboard);
+  // 启动即扫描个人目录；已有扫描在跑时只接管观察，不重复发起。
+  void subscribeScan().then(running => {
+    if (!running && !unmounted) void scan(null, false);
+  });
   observer = new ResizeObserver(() => {
     mapWidth.value = map.value?.clientWidth || 0;
     mapHeight.value = map.value?.clientHeight || 0;
@@ -281,6 +413,8 @@ onMounted(() => {
   if (entries.value) observer.observe(entries.value);
 });
 onBeforeUnmount(() => {
+  unmounted = true;
+  unlisteners.splice(0).forEach(unlisten => unlisten());
   window.removeEventListener('disklens-open-status', openDashboard);
   observer?.disconnect();
   document.body.classList.remove('cache-mode');
@@ -292,8 +426,12 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
   <header class="top">
     <div class="brand"><BrandMark class="mark" />桌面脉搏</div>
     <nav aria-label="工作区">
-      <button id="analyze" :aria-pressed="page === 'disk'" :disabled="busy" @click="switchPage('disk')">磁盘分析</button>
-      <button v-if="nativeTools" id="caches" :aria-pressed="cached" :disabled="busy" @click="switchPage('caches')">应用清理</button>
+      <button id="analyze" :aria-pressed="page === 'disk'" :data-scanning="scanNav === 'disk' || undefined"
+        :aria-busy="scanNav === 'disk' || undefined" :title="scanNav === 'disk' ? (scanCurrent || '正在扫描') : undefined"
+        @click="switchPage('disk')">磁盘分析</button>
+      <button v-if="nativeTools" id="caches" :aria-pressed="cached" :data-scanning="scanNav === 'caches' || undefined"
+        :aria-busy="scanNav === 'caches' || undefined" :title="scanNav === 'caches' ? (scanCurrent || '正在扫描') : undefined"
+        @click="switchPage('caches')">应用清理</button>
       <button id="dashboard-tab" :aria-pressed="page === 'dashboard'" @click="switchPage('dashboard')">状态</button>
       <button id="transfer-tab" :aria-pressed="page === 'transfer'" @click="switchPage('transfer')">互传</button>
     </nav>
@@ -301,7 +439,7 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       <UpdateDialog :disabled="busy" />
       <button id="theme-open" type="button" aria-haspopup="dialog" @click="themeDialog?.open()">主题</button>
       <button v-if="nativeTools" id="capture-open" title="框选当前画面 · ⌘⇧X" @click="command('start_capture_overlay', { delayed: false })">截图</button>
-      <button v-show="diskVisible" id="choose" class="primary" :disabled="busy" @click="choose">选择文件夹…</button>
+      <button v-show="diskVisible" id="choose" class="primary" :disabled="diskBusy" @click="choose">选择文件夹…</button>
     </div>
   </header>
   <ThemeDialog ref="themeDialog" />
@@ -337,16 +475,22 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
     </aside>
     <section class="main-panel" aria-label="磁盘面积图">
       <div class="toolbar">
-        <button v-show="!cached" id="back" :disabled="busy || !stackDepth" aria-label="返回上一级" @click="back">‹ 返回</button>
+        <button v-show="!cached" id="back" :disabled="diskBusy || !stackDepth" aria-label="返回上一级" @click="back">‹ 返回</button>
         <div id="location" class="path" :title="location || undefined">{{ cached ? '应用缓存预览' : location || (hasScan ? '个人目录' : '选择一个文件夹') }}</div>
-        <button id="refresh" :disabled="busy || !hasScan" @click="scan(location, cached)">重新扫描</button>
-        <button v-if="cached" type="button" class="primary" aria-haspopup="dialog" :disabled="busy || !!error"
-          @click="openCacheCleanup">一键清理</button>
-        <button v-show="operation === 'scan'" id="cancel" :disabled="cancelling"
+        <!-- 应用清理页在尚未扫过缓存时也要能发起扫描，空状态提示指向的就是这个按钮。 -->
+        <button id="refresh" :disabled="diskBusy || (!hasScan && !cached)" @click="scan(location, cached)">重新扫描</button>
+        <button v-if="cached" type="button" class="primary" aria-haspopup="dialog"
+          :disabled="diskBusy || !!error || !rows.length" @click="openCacheCleanup">一键清理</button>
+        <button v-show="scanning && scanMatchesPage" id="cancel" :disabled="cancelling"
           @click="cancelling = true; status = '正在取消扫描…'; command('cancel_scan')">取消扫描</button>
       </div>
       <div id="map" ref="map" class="map">
-        <p v-if="!rows.length" class="empty">{{ emptyText }}</p>
+        <div v-if="scanning && scanMatchesPage" id="scan-progress" class="scan-strip" role="status" aria-live="polite">
+          <span class="scan-counts">{{ scanCounts }}</span>
+          <span class="scan-current" :title="scanCurrent || undefined">{{ scanCurrent || '正在准备…' }}</span>
+          <span class="scan-elapsed">{{ scanElapsedText }}</span>
+        </div>
+        <p v-if="!rows.length && !(scanning && scanMatchesPage)" class="empty">{{ emptyText }}</p>
         <button v-for="({ item, x, y, width, height }, index) in tiles" :key="item.title + item.index"
           class="tile" :data-row="item.index" :aria-pressed="selected === item.index"
           :title="item.aggregate ? item.title + ' · ' + size(item.bytes, 2) : rows[item.index].path"
@@ -360,11 +504,11 @@ watch(cached, value => document.body.classList.toggle('cache-mode', value), { im
       </div>
       <footer>
         <div id="status" role="status">{{ status }}</div>
-        <button v-if="nativeTools && relatedDirectory" type="button" class="primary" :disabled="busy"
+        <button v-if="nativeTools && relatedDirectory" type="button" class="primary" :disabled="diskBusy"
           aria-haspopup="dialog" @click="previewRelated(relatedDirectory)">查看相关缓存</button>
-        <button id="reveal" :disabled="busy || !active" @click="command('reveal', { path: active.path })">在{{ nativeTools ? ' Finder ' : '文件资源管理器' }}中显示</button>
+        <button id="reveal" :disabled="diskBusy || !active" @click="command('reveal', { path: active.path })">在{{ nativeTools ? ' Finder ' : '文件资源管理器' }}中显示</button>
         <button v-show="cached" id="trash" class="danger" :title="activeCacheBlock || undefined"
-          :disabled="busy || !active || !!activeCacheBlock" @click="askTrash">移到废纸篓…</button>
+          :disabled="diskBusy || !active || !!activeCacheBlock" @click="askTrash">移到废纸篓…</button>
       </footer>
     </section>
   </main>

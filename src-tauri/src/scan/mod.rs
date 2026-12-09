@@ -8,6 +8,7 @@ use std::os::windows::fs::MetadataExt;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -15,6 +16,95 @@ mod cache_rules;
 pub mod cleanup;
 
 use cache_rules::{candidates, APPS};
+
+/// 进度上报的最小间隔，避免遍历时把 IPC 打满。
+pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Serialize)]
+pub struct ScanProgress {
+    pub token: u64,
+    pub directories: u64,
+    pub files: u64,
+    pub bytes: u64,
+    pub current: String,
+    pub elapsed_ms: u64,
+}
+
+pub type Sink<'a> = &'a dyn Fn(ScanProgress);
+
+/// 遍历过程中的计数器与节流上报器。sink 为空时只计数不回调，供不需要进度的调用方使用。
+pub struct Tracker<'a> {
+    token: u64,
+    started: Instant,
+    last_emit: Instant,
+    directories: u64,
+    files: u64,
+    bytes: u64,
+    current: String,
+    sink: Option<Sink<'a>>,
+}
+
+impl<'a> Tracker<'a> {
+    pub fn new(token: u64, sink: Option<Sink<'a>>) -> Self {
+        let now = Instant::now();
+        Self {
+            token,
+            started: now,
+            last_emit: now,
+            directories: 0,
+            files: 0,
+            bytes: 0,
+            current: String::new(),
+            sink,
+        }
+    }
+
+    pub fn idle() -> Self {
+        Self::new(0, None)
+    }
+
+    fn snapshot(&self) -> ScanProgress {
+        ScanProgress {
+            token: self.token,
+            directories: self.directories,
+            files: self.files,
+            bytes: self.bytes,
+            current: self.current.clone(),
+            elapsed_ms: self.started.elapsed().as_millis() as u64,
+        }
+    }
+
+    fn count_directory(&mut self, path: &Path) {
+        self.directories = self.directories.saturating_add(1);
+        self.tick(path);
+    }
+
+    fn count_file(&mut self, path: &Path, bytes: u64) {
+        self.files = self.files.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.tick(path);
+    }
+
+    fn tick(&mut self, path: &Path) {
+        let Some(sink) = self.sink else {
+            return;
+        };
+        if self.last_emit.elapsed() < PROGRESS_INTERVAL {
+            return;
+        }
+        self.last_emit = Instant::now();
+        self.current = path.to_string_lossy().into_owned();
+        sink(self.snapshot());
+    }
+
+    /// 遍历结束后强制上报一次，让调用方拿到精确的终态计数。
+    pub fn flush(&mut self) {
+        if let Some(sink) = self.sink {
+            self.last_emit = Instant::now();
+            sink(self.snapshot());
+        }
+    }
+}
 
 #[derive(Default)]
 struct Usage {
@@ -48,6 +138,7 @@ fn walk(
     root_device: u64,
     seen: &mut HashSet<(u64, u64)>,
     cancelled: &AtomicBool,
+    tracker: &mut Tracker,
 ) -> Usage {
     let mut usage = Usage::default();
     let mut directories = Vec::new();
@@ -57,6 +148,7 @@ fn walk(
         seen,
         &mut directories,
         &mut usage,
+        tracker,
     );
     while let Some(directory) = directories.pop() {
         if cancelled.load(Ordering::Relaxed) {
@@ -75,6 +167,7 @@ fn walk(
                             seen,
                             &mut directories,
                             &mut usage,
+                            tracker,
                         ),
                         Err(_) => usage.skipped += 1,
                     }
@@ -92,22 +185,26 @@ fn count_entry(
     seen: &mut HashSet<(u64, u64)>,
     directories: &mut Vec<PathBuf>,
     usage: &mut Usage,
+    tracker: &mut Tracker,
 ) {
     match fs::symlink_metadata(&path) {
         Ok(meta) if device(&meta) == root_device && meta.is_dir() && !is_reparse_point(&meta) => {
+            tracker.count_directory(&path);
             directories.push(path)
         }
         Ok(meta) if device(&meta) == root_device && meta.is_file() && !is_reparse_point(&meta) => {
             #[cfg(windows)]
             let _ = seen;
-            #[cfg(unix)]
-            if meta.nlink() <= 1 || seen.insert((meta.dev(), meta.ino())) {
-                usage.bytes = usage.bytes.saturating_add(meta.len());
-            }
             #[cfg(windows)]
-            {
-                usage.bytes = usage.bytes.saturating_add(meta.len());
-            }
+            let added = meta.len();
+            #[cfg(unix)]
+            let added = if meta.nlink() <= 1 || seen.insert((meta.dev(), meta.ino())) {
+                meta.len()
+            } else {
+                0
+            };
+            usage.bytes = usage.bytes.saturating_add(added);
+            tracker.count_file(&path, added);
         }
         _ => usage.skipped += 1,
     }
@@ -167,7 +264,17 @@ fn row(path: &Path, title: &str, usage: Usage, identity: String, directory: bool
     }
 }
 
+#[cfg(test)]
 pub fn disk(root: &Path, cancelled: &AtomicBool) -> std::io::Result<Scan> {
+    let mut tracker = Tracker::idle();
+    disk_reported(root, cancelled, &mut tracker)
+}
+
+pub fn disk_reported(
+    root: &Path,
+    cancelled: &AtomicBool,
+    tracker: &mut Tracker,
+) -> std::io::Result<Scan> {
     let meta = fs::symlink_metadata(root)?;
     if !meta.is_dir() || is_reparse_point(&meta) {
         return Err(std::io::Error::new(
@@ -198,12 +305,13 @@ pub fn disk(root: &Path, cancelled: &AtomicBool) -> std::io::Result<Scan> {
             .as_ref()
             .map(directory_identity)
             .unwrap_or_default();
-        let usage = walk(&path, device(&meta), &mut seen, cancelled);
+        let usage = walk(&path, device(&meta), &mut seen, cancelled, tracker);
         rows.push((
             usage.bytes,
             row(&path, &title, usage, id, directory.is_some()),
         ));
     }
+    tracker.flush();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
     Ok(Scan {
         path: root.to_string_lossy().into_owned(),
@@ -271,8 +379,18 @@ fn profiles(home: &Path, relative: &Path) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 pub fn caches(home: &Path, cancelled: &AtomicBool, running: &str) -> Scan {
     scan_caches(home, cancelled, running, None)
+}
+
+pub fn caches_reported(
+    home: &Path,
+    cancelled: &AtomicBool,
+    running: &str,
+    tracker: &mut Tracker,
+) -> Scan {
+    scan_caches_reported(home, cancelled, running, None, tracker)
 }
 
 pub fn related_caches(
@@ -280,6 +398,17 @@ pub fn related_caches(
     selected: &Entry,
     cancelled: &AtomicBool,
     running: &str,
+) -> Result<Scan, String> {
+    let mut tracker = Tracker::idle();
+    related_caches_reported(home, selected, cancelled, running, &mut tracker)
+}
+
+pub fn related_caches_reported(
+    home: &Path,
+    selected: &Entry,
+    cancelled: &AtomicBool,
+    running: &str,
+    tracker: &mut Tracker,
 ) -> Result<Scan, String> {
     let path = Path::new(&selected.path);
     let changed = "所选目录已变化，请重新扫描磁盘";
@@ -292,10 +421,28 @@ pub fn related_caches(
     if directory_identity(&resolved) != selected.identity {
         return Err(changed.into());
     }
-    Ok(scan_caches(home, cancelled, running, Some(&scope)))
+    Ok(scan_caches_reported(
+        home,
+        cancelled,
+        running,
+        Some(&scope),
+        tracker,
+    ))
 }
 
+#[cfg(test)]
 fn scan_caches(home: &Path, cancelled: &AtomicBool, running: &str, scope: Option<&Path>) -> Scan {
+    let mut tracker = Tracker::idle();
+    scan_caches_reported(home, cancelled, running, scope, &mut tracker)
+}
+
+fn scan_caches_reported(
+    home: &Path,
+    cancelled: &AtomicBool,
+    running: &str,
+    scope: Option<&Path>,
+    tracker: &mut Tracker,
+) -> Scan {
     let mut rows = Vec::new();
     let mut cache_apps = Vec::new();
     let mut seen = HashSet::new();
@@ -319,7 +466,13 @@ fn scan_caches(home: &Path, cancelled: &AtomicBool, running: &str, scope: Option
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let usage = walk(&path, device(&meta), &mut HashSet::new(), cancelled);
+            let usage = walk(
+                &path,
+                device(&meta),
+                &mut HashSet::new(),
+                cancelled,
+                tracker,
+            );
             skipped += usage.skipped;
             let mut entry = row(&path, candidate.kind, usage, identity(&meta), true);
             entry.app = Some(rule.name);
@@ -339,6 +492,7 @@ fn scan_caches(home: &Path, cancelled: &AtomicBool, running: &str, scope: Option
             candidates: count,
         });
     }
+    tracker.flush();
     rows.sort_by(|a, b| a.app.cmp(&b.app).then_with(|| a.path.cmp(&b.path)));
     Scan {
         path: scope.unwrap_or(home).to_string_lossy().into_owned(),
@@ -394,6 +548,7 @@ pub fn running_bundle_ids() -> Result<String, String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::sync::Arc;
 
     #[test]
     fn related_cache_scan_limits_preview_and_cleanup_to_the_selected_directory() {
@@ -525,5 +680,73 @@ mod tests {
 
         cancelled.store(true, Ordering::Relaxed);
         assert!(disk(root, &cancelled).unwrap().rows.is_empty());
+    }
+
+    #[test]
+    fn reported_scan_counts_directories_and_files_and_flushes_a_final_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let nested = root.join("a/b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(root.join("a/file1"), b"12345").unwrap();
+        fs::write(nested.join("file2"), b"123").unwrap();
+        fs::write(root.join("c.txt"), b"12").unwrap();
+
+        let payloads = std::cell::RefCell::new(Vec::new());
+        let sink = |payload: ScanProgress| payloads.borrow_mut().push(payload);
+        let cancelled = AtomicBool::new(false);
+        let mut tracker = Tracker::new(7, Some(&sink));
+        let report = disk_reported(root, &cancelled, &mut tracker).unwrap();
+
+        let payloads = payloads.into_inner();
+        // flush 保证至少有一帧，且最后一帧就是终态计数。
+        let last = payloads.last().unwrap();
+        assert_eq!(last.token, 7);
+        assert_eq!(last.directories, 2);
+        assert_eq!(last.files, 3);
+        assert_eq!(last.bytes, 10);
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .map(|row| row.bytes.parse::<u64>().unwrap())
+                .sum::<u64>(),
+            10
+        );
+        assert!(payloads.iter().all(|payload| payload.token == 7));
+    }
+
+    /// 真实个人目录的进度回归：默认忽略，需要时用 `cargo test -- --ignored` 手动跑。
+    #[test]
+    #[ignore]
+    fn reports_progress_on_the_real_home_directory() {
+        let home = std::env::var_os("HOME").expect("需要 HOME");
+        let payloads = std::sync::Mutex::new(Vec::new());
+        let sink = |payload: ScanProgress| payloads.lock().unwrap().push(payload);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stopper = cancelled.clone();
+        // 20 秒后置取消，避免在超大目录上跑满整轮。
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            stopper.store(true, Ordering::Relaxed);
+        });
+        let mut tracker = Tracker::new(1, Some(&sink));
+        let _ = disk_reported(Path::new(&home), &cancelled, &mut tracker);
+
+        let payloads = payloads.into_inner().unwrap();
+        assert!(payloads.len() >= 2, "进度帧数太少: {}", payloads.len());
+        assert!(payloads
+            .windows(2)
+            .all(|pair| pair[0].directories <= pair[1].directories));
+        let last = payloads.last().unwrap();
+        assert!(last.directories > 0);
+        assert!(last.elapsed_ms > 0);
+        println!(
+            "帧数 {} · 最后 {} 个目录 / {} 个文件 / {} 字节",
+            payloads.len(),
+            last.directories,
+            last.files,
+            last.bytes
+        );
     }
 }

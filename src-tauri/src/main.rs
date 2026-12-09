@@ -6,7 +6,7 @@ mod device_hub;
 mod scan;
 mod status;
 
-use scan::{Entry, Scan};
+use scan::{Entry, Scan, ScanProgress};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -14,8 +14,18 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    time::Instant,
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+/// 扫描终态，随 scan-finished 事件一起下发。
+#[derive(Clone, serde::Serialize)]
+struct ScanOutcome {
+    token: u64,
+    outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
 
 #[derive(Default)]
 struct Session {
@@ -23,6 +33,24 @@ struct Session {
     caches: bool,
     rows: Vec<Entry>,
     related_rows: Vec<Entry>,
+    progress: Option<ScanProgress>,
+    token: u64,
+    started_at: Option<Instant>,
+    /// 只有磁盘/缓存扫描会推进度事件；相关缓存预览等短任务不复用这套状态。
+    tracked: bool,
+}
+
+impl Session {
+    /// 开一个新扫描令牌，并清空上一次的计数。
+    fn begin(&mut self, caches: bool) -> u64 {
+        self.token = self.token.wrapping_add(1).max(1);
+        self.active = true;
+        self.caches = caches;
+        self.progress = None;
+        self.started_at = Some(Instant::now());
+        self.tracked = true;
+        self.token
+    }
 }
 
 #[derive(Clone, Default)]
@@ -33,6 +61,62 @@ struct AppState {
 
 fn home(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().home_dir().map_err(|error| error.to_string())
+}
+
+/// 把一次进度同时写进会话快照并广播给所有窗口。
+fn publish_progress(app: &AppHandle, state: &AppState, payload: ScanProgress) {
+    if let Ok(mut session) = state.session.lock() {
+        session.progress = Some(payload.clone());
+    }
+    let _ = app.emit("scan-progress", payload);
+}
+
+/// 扫描守卫。无论是正常返回、提前 return 还是 panic，Drop 都会复位会话并补发一次终态事件，
+/// 避免前端停留在「扫描中」而无法再发起扫描。
+struct ScanGuard {
+    app: AppHandle,
+    state: AppState,
+    token: u64,
+    finished: bool,
+}
+
+impl ScanGuard {
+    fn new(app: AppHandle, state: AppState, token: u64) -> Self {
+        Self {
+            app,
+            state,
+            token,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self, outcome: &'static str, message: Option<String>) {
+        self.finished = true;
+        self.settle(outcome, message);
+    }
+
+    fn settle(&self, outcome: &'static str, message: Option<String>) {
+        if let Ok(mut session) = self.state.session.lock() {
+            session.active = false;
+            session.progress = None;
+            session.started_at = None;
+            session.tracked = false;
+        }
+        let payload = ScanOutcome {
+            token: self.token,
+            outcome,
+            message,
+        };
+        let _ = self.app.emit("scan-finished", payload);
+    }
+}
+
+impl Drop for ScanGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.settle("failed", Some("扫描意外终止".into()));
+        }
+    }
 }
 
 #[tauri::command]
@@ -51,36 +135,79 @@ async fn scan_folder(
         _ => home(&app)?,
     };
     let state = state.inner().clone();
-    {
+    let token = {
         let mut session = state.session.lock().map_err(|error| error.to_string())?;
         if session.active {
-            return Err("已有扫描正在运行".into());
+            // 错误码供前端识别为「已在扫描」，直接进入观察态而不是弹错误。
+            return Err("scan-in-progress".into());
         }
         state.cancelled.store(false, Ordering::Relaxed);
-        *session = Session {
-            active: true,
-            caches,
-            ..Session::default()
-        };
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = if caches {
-            scan::running_bundle_ids()
-                .map(|running| scan::caches(&root, &state.cancelled, &running))
+        session.rows.clear();
+        session.related_rows.clear();
+        session.begin(caches)
+    };
+    let guard = ScanGuard::new(app.clone(), state.clone(), token);
+    let scan_state = state.clone();
+    let scan_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let sink_state = scan_state.clone();
+        let sink = move |payload: ScanProgress| publish_progress(&scan_app, &sink_state, payload);
+        let mut tracker = scan::Tracker::new(token, Some(&sink));
+        if caches {
+            scan::running_bundle_ids().map(|running| {
+                scan::caches_reported(&root, &scan_state.cancelled, &running, &mut tracker)
+            })
         } else {
-            scan::disk(&root, &state.cancelled).map_err(|error| error.to_string())
-        };
-        let mut session = state.session.lock().map_err(|error| error.to_string())?;
-        session.active = false;
-        if state.cancelled.load(Ordering::Relaxed) {
-            return Err("扫描已取消".into());
+            scan::disk_reported(&root, &scan_state.cancelled, &mut tracker)
+                .map_err(|error| error.to_string())
         }
-        let result = result?;
-        session.rows = result.rows.clone();
-        Ok(result)
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+
+    match result {
+        Ok(report) => {
+            {
+                let mut session = state.session.lock().map_err(|error| error.to_string())?;
+                session.rows = report.rows.clone();
+            }
+            guard.finish("completed", None);
+            Ok(report)
+        }
+        Err(error) => {
+            if state.cancelled.load(Ordering::Relaxed) {
+                guard.finish("cancelled", None);
+                Err("扫描已取消".into())
+            } else {
+                guard.finish("failed", Some(error.clone()));
+                Err(error)
+            }
+        }
+    }
+}
+
+/// 返回当前扫描快照。无扫描进行时返回 null，供前端在重载或切回页面后补齐状态。
+#[tauri::command]
+fn scan_progress(state: State<'_, AppState>) -> Result<Option<ScanProgress>, String> {
+    let session = state.session.lock().map_err(|error| error.to_string())?;
+    if !session.active || !session.tracked {
+        return Ok(None);
+    }
+    if let Some(progress) = session.progress.clone() {
+        return Ok(Some(progress));
+    }
+    // 首帧进度还没上报时也给出一份空计数快照，避免前端把「刚开始扫描」误判成空闲。
+    Ok(Some(ScanProgress {
+        token: session.token,
+        directories: 0,
+        files: 0,
+        bytes: 0,
+        current: String::new(),
+        elapsed_ms: session
+            .started_at
+            .map(|started| started.elapsed().as_millis() as u64)
+            .unwrap_or(0),
+    }))
 }
 
 #[tauri::command]
@@ -109,6 +236,7 @@ async fn scan_related_caches(
             .ok_or("请选择本次扫描中的目录")?;
         state.cancelled.store(false, Ordering::Relaxed);
         session.active = true;
+        session.tracked = false;
         selected
     };
     tauri::async_runtime::spawn_blocking(move || {
@@ -267,6 +395,7 @@ macro_rules! handler {
             has_native_tools,
             set_app_theme,
             scan_folder,
+            scan_progress,
             scan_related_caches,
             cancel_scan,
             reveal,

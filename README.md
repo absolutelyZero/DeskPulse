@@ -64,6 +64,8 @@ npm run build
 
 当前开发机仍使用 macOS 10.15 SDK。运行 `npm run dev` 或 `npm run build` 时，项目脚本会为 C／Objective-C 编译和 Rust 链接选用本地兼容层。应用包的最低运行版本仍为 macOS 12.3。新版 SDK 会直接运行 Tauri。
 
+使用新版 SDK 时，`.cargo/config.toml` 里的 `[env] MACOSX_DEPLOYMENT_TARGET = "12.3"` 负责把 C／Objective-C 的部署目标固定在 12.3。`tauri dev` 不读取 `bundle.macOS.minimumSystemVersion`，删掉该变量会让编译跟随本机 SDK（例如 15.x），使 `CGDisplayCreateImage` 被判为已废弃而编译失败。
+
 如需在另一台旧版 Intel 开发机重建同一兼容环境，将 macOS 11.3 SDK 内 `System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers.tbd` 放到项目的 `.local-sdk/frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers.tbd`。此文件只用于本机链接，不会打包到应用内。常规开发直接安装较新的 Apple Command Line Tools 或 Xcode 即可。
 
 ## 截图工作台
