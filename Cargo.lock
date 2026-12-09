@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "disklens"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cc",
  "device-hub-api",
