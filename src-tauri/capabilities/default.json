@@ -5,6 +5,7 @@
   "permissions": [
     "dialog:allow-open",
     "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:resources:allow-close",
     "process:allow-restart",
     "updater:allow-check",
